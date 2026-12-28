@@ -55,9 +55,10 @@
 body {
   width: 100%;
   min-width: 320px;
-  height: 100dvh;
+  min-height: 100dvh;
   margin: 0;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   color: var(--ink);
   background: #0d1520;
 }
@@ -81,19 +82,19 @@ button:focus-visible {
   display: flex;
   width: min(100%, 440px);
   height: 100dvh;
-  min-height: 0;
+  min-height: 100dvh;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
   margin: 0 auto;
-  padding: 6px 6px max(6px, env(safe-area-inset-bottom));
-  overflow: hidden;
+  padding: 4px 6px max(4px, env(safe-area-inset-bottom));
+  overflow: visible;
 }
 
 .topbar {
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
 }
 
 .toolbar-row {
@@ -145,10 +146,12 @@ button:focus-visible {
 
 .topbar-actions {
   display: flex;
+  width: 100%;
   min-width: 0;
   align-items: center;
-  justify-content: flex-end;
-  gap: 5px;
+  justify-content: space-between;
+  gap: 3px;
+  flex-wrap: nowrap;
 }
 
 .button {
@@ -191,29 +194,27 @@ button:focus-visible {
 }
 
 .button-mode {
-  width: 90px;
-  min-width: 90px;
-  padding-inline: 3px;
-  font-size: 10px;
-}
-
-.difficulty-row {
-  justify-content: flex-end;
+  width: 82px;
+  min-width: 0;
+  padding-inline: 2px;
+  font-size: 9px;
 }
 
 .bot-difficulty-label {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 0;
   font-weight: 700;
 }
 
 .button-difficulty {
-  min-width: 112px;
-  padding-inline: 5px;
-  font-size: 10px;
+  width: 96px;
+  min-width: 0;
+  padding-inline: 3px;
+  font-size: 9px;
 }
 
 .bag-info {
@@ -225,37 +226,32 @@ button:focus-visible {
   white-space: nowrap;
 }
 
-.button-zoom {
-  width: 50px;
-  min-width: 50px;
-}
-
 .button-theme {
-  width: 34px;
-  min-width: 34px;
+  width: 30px;
+  min-width: 30px;
   padding: 0;
   font-size: 17px;
 }
 
 .button-help {
-  width: 30px;
-  min-width: 30px;
+  width: 28px;
+  min-width: 28px;
   padding: 0;
   font-size: 15px;
 }
 
 .button-new {
-  width: 74px;
-  min-width: 74px;
+  width: 65px;
+  min-width: 65px;
   padding-inline: 4px;
 }
 
 main {
   display: flex;
   min-height: 0;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 .board-section {
@@ -266,7 +262,7 @@ main {
 }
 
 .board-viewport {
-  width: min(100%, 440px, calc(100dvh - 285px));
+  width: min(100%, 440px, max(180px, calc(100dvh - 330px)));
   max-height: 100%;
   aspect-ratio: 1;
   overflow: auto;
@@ -369,6 +365,14 @@ main {
 
 .board-cell.tile-committed {
   border-color: rgb(48 43 34 / 48%);
+}
+
+.board-cell.tile-last-move.player-1 {
+  box-shadow: inset 0 0 0 2px var(--player-one);
+}
+
+.board-cell.tile-last-move.player-2 {
+  box-shadow: inset 0 0 0 2px var(--player-two);
 }
 
 .board-cell.tile-draft {
@@ -754,16 +758,15 @@ main {
 
 @media (max-width: 360px) {
   #app {
-    gap: 12px;
     padding-inline: 4px;
   }
 
   .topbar {
-    gap: 10px;
+    gap: 5px;
   }
 
   .topbar-actions {
-    gap: 3px;
+    gap: 2px;
   }
 
   .player-name {
@@ -771,30 +774,41 @@ main {
   }
 
   .button {
-    padding-inline: 5px;
-    font-size: 9px;
-  }
-
-  .button-menu {
-    min-width: 82px;
-    width: 82px;
-  }
-
-  .button-hint {
     padding-inline: 3px;
+    font-size: 8px;
+  }
+
+  .button-help {
+    width: 26px;
+    min-width: 26px;
+  }
+
+  .button-theme {
+    width: 28px;
+    min-width: 28px;
+  }
+
+  .button-new {
+    width: 55px;
+    min-width: 55px;
   }
 
   .button-mode {
-    padding-inline: 1px;
-    font-size: 9px;
+    width: 72px;
+    font-size: 8px;
+  }
+
+  .button-difficulty {
+    width: 78px;
+    font-size: 8px;
   }
 
   .toolbar-row {
-    gap: 4px;
+    gap: 2px;
   }
 
   .move-info {
-    gap: 5px;
+    gap: 4px;
   }
 
   .bag-info {

@@ -8,6 +8,13 @@ import { BOT_DIFFICULTIES, findBotMove, type BotDifficulty } from './engine/bot.
 import { analyzeMove, commitMove, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
+import {
+  deserializeGameSave,
+  serializeGameSave,
+  type GameMode,
+  type GameSave,
+  type LastMove,
+} from './game-persistence.ts'
 import type {
   GameState,
   MoveAnalysisResult,
@@ -28,7 +35,6 @@ interface BoardCursor {
 }
 
 type ThemePreference = 'light' | 'dark'
-type GameMode = 'two-player' | 'solo'
 
 type DragSource =
   | { kind: 'rack'; tileId: string }
@@ -62,13 +68,42 @@ const app = document.querySelector<HTMLDivElement>('#app')
 if (!app) throw new Error('Missing app root')
 const appRoot = app
 
-let gameMode: GameMode = 'two-player'
-let botDifficulty: BotDifficulty = 'Regularny'
+const GAME_SAVE_KEY = 'literomania_state_v1'
+const DICTIONARY_ID = 'standard'
+
+function readGameSave(): GameSave | null {
+  try {
+    const stored = localStorage.getItem(GAME_SAVE_KEY)
+    if (stored === null) return null
+    const result = deserializeGameSave(stored)
+    if (result.ok) return result.save
+    console.warn(`Zignorowano zapis gry (${result.reason}).`)
+    localStorage.removeItem(GAME_SAVE_KEY)
+    return null
+  } catch (error) {
+    console.error('Nie udało się odczytać zapisu gry.', error)
+    return null
+  }
+}
+
+function readThemePreference(): ThemePreference {
+  try {
+    return localStorage.getItem('literomania-theme') === 'light' ? 'light' : 'dark'
+  } catch (error) {
+    console.error('Nie udało się odczytać ustawienia motywu.', error)
+    return 'dark'
+  }
+}
+
+const restoredSave = readGameSave()
+let gameMode: GameMode = restoredSave?.gameMode ?? 'solo'
+let botDifficulty: BotDifficulty = restoredSave?.botDifficulty ?? 'Regularny'
 function createGameState(mode: GameMode): GameState {
   return createInitialGameState(mode === 'solo' ? ['Gracz', 'Bot'] : ['Gracz 1', 'Gracz 2'])
 }
 
-let gameState = createGameState(gameMode)
+let gameState = restoredSave?.gameState ?? createGameState(gameMode)
+let lastMove: LastMove | null = restoredSave?.lastMove ?? null
 let draftPlacements: DraftPlacement[] = []
 let draftStartCursor: BoardCursor | null = null
 let selectedTileId: string | null = null
@@ -90,9 +125,32 @@ let profanityDictionary: Set<string> | null = null
 let dictionary: WordDictionary | null = null
 let dictionaryStatus = 'Słownik ładuje się'
 
-const storedTheme = localStorage.getItem('literomania-theme')
-let themePreference: ThemePreference =
-  storedTheme === 'light' ? 'light' : 'dark'
+let themePreference = readThemePreference()
+
+function persistGameState(): void {
+  const save: GameSave = {
+    version: 1,
+    gameState,
+    gameMode,
+    botDifficulty,
+    dictionaryId: DICTIONARY_ID,
+    lastMove,
+  }
+  try {
+    localStorage.setItem(GAME_SAVE_KEY, serializeGameSave(save))
+  } catch (error) {
+    console.error('Nie udało się zapisać stanu gry.', error)
+  }
+}
+
+function makeLastMove(proposal: MoveProposal, playerId: string): LastMove {
+  return {
+    playerId,
+    cells: proposal.placements.map(({ row, col }) => ({ row, col })),
+    words: proposal.words.map(({ word }) => word),
+    score: proposal.totalScore,
+  }
+}
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
@@ -136,11 +194,13 @@ function resetGame(mode: GameMode = gameMode): void {
   botStatus = ''
   clearHint()
   gameState = createGameState(gameMode)
+  lastMove = null
   draftPlacements = []
   draftStartCursor = null
   selectedTileId = null
   boardCursor = null
   boardScale = 1
+  persistGameState()
   render()
   runBotTurn()
 }
@@ -172,6 +232,12 @@ function getPointClass(points: number, letter: string): string {
 function renderBoard(analysis: MoveAnalysisResult | null): string {
   const rack = getCurrentPlayer().rack
   const lastDraft = analysis?.ok ? draftPlacements[draftPlacements.length - 1] : null
+  const lastMovePlayerIndex = lastMove
+    ? gameState.players.findIndex((player) => player.id === lastMove?.playerId)
+    : -1
+  const lastMoveCells = new Set(
+    lastMove?.cells.map(({ row, col }) => `${row}:${col}`) ?? [],
+  )
 
   return Array.from({ length: 15 }, (_, row) =>
     Array.from({ length: 15 }, (_, col) => {
@@ -192,8 +258,11 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
         : square.bonus
           ? `premium-${square.bonus}`
           : ''
+      const lastMoveClass = !draft && !isHint && lastMoveCells.has(`${row}:${col}`)
+        ? ` tile-last-move player-${lastMovePlayerIndex + 1}`
+        : ''
       const tileClass = tile
-        ? `tile ${getPointClass(tile.points, tile.letter)} ${draft ? 'tile-draft' : isHint ? 'tile-hint' : 'tile-committed'}`
+        ? `tile ${getPointClass(tile.points, tile.letter)} ${draft ? 'tile-draft' : isHint ? 'tile-hint' : 'tile-committed'}${lastMoveClass}`
         : ''
       const cursorClass = boardCursor?.row === row && boardCursor.col === col
         ? 'board-cell-cursor'
@@ -308,26 +377,24 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
       <div class="toolbar-row">
         <div class="topbar-actions">
           <button type="button" class="button button-help" data-action="help" aria-label="Instrukcja" title="Instrukcja">?</button>
-          <button type="button" class="button button-zoom" data-action="zoom" aria-label="${boardScale > 1 ? 'Oddal planszę' : 'Przybliż planszę'}" aria-pressed="${boardScale > 1}">${boardScale > 1 ? '1×' : 'Zoom'}</button>
           <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
           <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
           <select class="button button-mode" data-action="game-mode" aria-label="Tryb gry">
             <option value="two-player"${gameMode === 'two-player' ? ' selected' : ''}>2 graczy</option>
             <option value="solo"${gameMode === 'solo' ? ' selected' : ''}>Solo vs Bot</option>
           </select>
-        </div>
-      </div>
-      ${gameMode === 'solo' ? `
-          <div class="toolbar-row difficulty-row">
-            <label class="bot-difficulty-label" for="bot-difficulty">Poziom bota
-              <select id="bot-difficulty" class="button button-difficulty" data-action="bot-difficulty" aria-label="Poziom trudności bota">
+          ${gameMode === 'solo' ? `
+            <label class="bot-difficulty-label" for="bot-difficulty">
+              <span>Poziom bota</span>
+              <select id="bot-difficulty" class="button button-difficulty" data-action="bot-difficulty" aria-label="Poziom trudności bota" ${hasGameProgress() ? 'disabled' : ''}>
                 ${BOT_DIFFICULTIES.map((difficulty) =>
                   `<option value="${difficulty}"${botDifficulty === difficulty ? ' selected' : ''}>${difficulty}</option>`,
                 ).join('')}
               </select>
             </label>
-          </div>
-        ` : ''}
+          ` : ''}
+        </div>
+      </div>
       <div class="score-row">
         <div class="player-score player-one${isPlaying && gameState.currentPlayerIndex === 0 ? ' player-active' : ''}">
           <span class="player-name">${escapeHtml(gameState.players[0].name)}</span>
@@ -484,19 +551,23 @@ function runBotTurn(): void {
           dictionaryWordCount: commonDictionary?.size ?? 0,
         })
       }
+      if (result.kind === 'move') {
+        lastMove = makeLastMove(result.proposal, getCurrentPlayer().id)
+      }
       gameState = result.kind === 'move'
         ? commitMove(gameState, result.proposal)
         : passTurn(gameState)
       clearHint()
       botStatus = result.kind === 'pass'
         ? 'Bot nie znalazł legalnego ruchu i spasował.'
-        : ''
+        : `Bot zagrał: ${result.proposal.words.map(({ word }) => word).join(', ')} (+${result.proposal.totalScore} pkt)`
       botThinking = false
       draftPlacements = []
       draftStartCursor = null
       selectedTileId = null
       boardCursor = null
       botTurnRequestId += 1
+      persistGameState()
       render()
     }).catch((error: unknown) => {
       console.error('Bot nie mógł wykonać ruchu; zamiast tego wykona pas.', error)
@@ -510,6 +581,7 @@ function runBotTurn(): void {
       selectedTileId = null
       boardCursor = null
       botTurnRequestId += 1
+      persistGameState()
       render()
     })
   }, 0)
@@ -626,6 +698,7 @@ function updateCurrentRack(rack: GameState['players'][number]['rack']): void {
       index === gameState.currentPlayerIndex ? { ...player, rack } : player,
     ),
   }
+  persistGameState()
 }
 
 function findNextOpenCell(from: BoardCursor, includeCurrent = false): BoardCursor | null {
@@ -727,10 +800,9 @@ function updateDropHighlight(target: HTMLElement | null): void {
   if (cell?.dataset.cellRow !== undefined && cell.dataset.cellCol !== undefined) {
     const row = Number(cell.dataset.cellRow)
     const col = Number(cell.dataset.cellCol)
-    const occupiedByDraft = draftPlacements.some(
-      (placement) => placement.row === row && placement.col === col,
-    )
-    if (gameState.board[row][col].tile === null && !occupiedByDraft) cell.classList.add('drop-target')
+    if (gameState.board[row][col].tile === null) {
+      cell.classList.add('drop-target')
+    }
   } else if (slot?.dataset.rackIndex !== undefined) {
     slot.classList.add('drop-target')
   }
@@ -744,11 +816,35 @@ function completeDrop(event: PointerEvent, source: DragSource): void {
   if (cell?.dataset.cellRow !== undefined && cell.dataset.cellCol !== undefined) {
     const row = Number(cell.dataset.cellRow)
     const col = Number(cell.dataset.cellCol)
-    if (
-      gameState.board[row][col].tile === null &&
-      !draftPlacements.some((placement) => placement.row === row && placement.col === col)
-    ) {
+    if (gameState.board[row][col].tile !== null) return
+    const targetDraftIndex = draftPlacements.findIndex(
+      (placement) => placement.row === row && placement.col === col,
+    )
+    if (targetDraftIndex < 0) {
       placeDraftTile(source.tileId, row, col)
+    } else if (source.kind === 'draft') {
+      const sourceDraftIndex = draftPlacements.findIndex(
+        (placement) => placement.tileId === source.tileId,
+      )
+      if (sourceDraftIndex < 0 || sourceDraftIndex === targetDraftIndex) return
+      const sourceDraft = draftPlacements[sourceDraftIndex]
+      const targetDraft = draftPlacements[targetDraftIndex]
+      if (!sourceDraft || !targetDraft) return
+      draftPlacements = draftPlacements.map((placement, index) =>
+        index === sourceDraftIndex
+          ? { ...placement, row: targetDraft.row, col: targetDraft.col }
+          : index === targetDraftIndex
+            ? { ...placement, row: sourceDraft.row, col: sourceDraft.col }
+            : placement,
+      )
+      clearHint()
+      selectedTileId = null
+    } else {
+      draftPlacements = draftPlacements.map((placement, index) =>
+        index === targetDraftIndex ? { ...placement, tileId: source.tileId } : placement,
+      )
+      clearHint()
+      selectedTileId = null
     }
   } else if (source.kind === 'draft' && slot?.dataset.rackIndex !== undefined) {
     moveDraftToRack(source.tileId, Number(slot.dataset.rackIndex))
@@ -971,11 +1067,13 @@ appRoot.addEventListener('change', (event) => {
   if (!(event.target instanceof HTMLSelectElement)) return
   const select = event.target
   if (select.dataset.action === 'bot-difficulty') {
+    if (hasGameProgress()) return
     const selectedDifficulty = BOT_DIFFICULTIES.find(
       (difficulty) => difficulty === select.value,
     )
     if (selectedDifficulty) {
       botDifficulty = selectedDifficulty
+      persistGameState()
       render()
     }
     return
@@ -1013,12 +1111,11 @@ appRoot.addEventListener('click', (event) => {
   }
   if (action === 'theme-toggle') {
     themePreference = isDarkTheme() ? 'light' : 'dark'
-    localStorage.setItem('literomania-theme', themePreference)
-    render()
-    return
-  }
-  if (action === 'zoom') {
-    boardScale = boardScale > 1 ? 1 : 2.5
+    try {
+      localStorage.setItem('literomania-theme', themePreference)
+    } catch (error) {
+      console.error('Nie udało się zapisać ustawienia motywu.', error)
+    }
     render()
     return
   }
@@ -1034,6 +1131,7 @@ appRoot.addEventListener('click', (event) => {
   }
   if (action === 'hint') {
     if (hintProposal) {
+      lastMove = makeLastMove(hintProposal, getCurrentPlayer().id)
       gameState = commitMove(gameState, hintProposal)
       clearHint()
       draftPlacements = []
@@ -1041,6 +1139,7 @@ appRoot.addEventListener('click', (event) => {
       selectedTileId = null
       boardCursor = null
       botStatus = ''
+      persistGameState()
       render()
       runBotTurn()
     } else {
@@ -1054,6 +1153,7 @@ appRoot.addEventListener('click', (event) => {
   if (action === 'play') {
     const analysis = getDraftAnalysis()
     if (analysis?.ok) {
+      lastMove = makeLastMove(analysis.proposal, getCurrentPlayer().id)
       gameState = commitMove(gameState, analysis.proposal)
       clearHint()
       draftPlacements = []
@@ -1061,6 +1161,7 @@ appRoot.addEventListener('click', (event) => {
       selectedTileId = null
       boardCursor = null
       botStatus = ''
+      persistGameState()
       render()
       runBotTurn()
     }
@@ -1089,6 +1190,7 @@ appRoot.addEventListener('click', (event) => {
     selectedTileId = null
     boardCursor = null
     botStatus = ''
+    persistGameState()
     render()
     runBotTurn()
     return
@@ -1133,11 +1235,13 @@ appRoot.addEventListener('click', (event) => {
       (placement) => placement.row === row && placement.col === col,
     )
     if (existingDraft >= 0) {
+      const direction = boardCursor?.direction ?? draftStartCursor?.direction ?? 'right'
+      boardCursor = { row, col, direction }
       draftPlacements = draftPlacements.filter((_, index) => index !== existingDraft)
       if (draftPlacements.length === 0) draftStartCursor = null
       selectedTileId = null
       clearHint()
-      render()
+      render({ row, col })
       return
     }
     if (gameState.board[row][col].tile === null && selectedTileId !== null) {
@@ -1172,4 +1276,5 @@ appRoot.addEventListener('click', (event) => {
 })
 
 render()
+if (!restoredSave) persistGameState()
 void loadCommonDictionary()
