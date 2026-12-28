@@ -9,6 +9,11 @@ import { analyzeMove, commitMove, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
 import {
+  findUnknownMoveWords,
+  getMoveFeedbackMessage,
+  getNextMoveApprovalStep,
+} from './game-feedback.ts'
+import {
   deserializeGameSave,
   serializeGameSave,
   type GameMode,
@@ -35,6 +40,14 @@ interface BoardCursor {
 }
 
 type ThemePreference = 'light' | 'dark'
+type ApprovalStep = 'main' | 'cross' | 'opponent'
+
+interface PendingMoveApproval {
+  proposal: MoveProposal
+  mainWord: string | null
+  crossWords: string[]
+  step: ApprovalStep
+}
 
 type DragSource =
   | { kind: 'rack'; tileId: string }
@@ -115,6 +128,8 @@ let hintProposal: MoveProposal | null = null
 let hintStatus = ''
 let hintBusy = false
 let hintRequestId = 0
+let pendingMoveApproval: PendingMoveApproval | null = null
+let validationStatus = ''
 let boardScale = 1
 let pointerInteraction: PointerInteraction | null = null
 let pinchInteraction: PinchInteraction | null = null
@@ -192,6 +207,8 @@ function resetGame(mode: GameMode = gameMode): void {
   botTurnRequestId += 1
   botThinking = false
   botStatus = ''
+  pendingMoveApproval = null
+  validationStatus = ''
   clearHint()
   gameState = createGameState(gameMode)
   lastMove = null
@@ -205,7 +222,7 @@ function resetGame(mode: GameMode = gameMode): void {
   runBotTurn()
 }
 
-function getDraftAnalysis(): MoveAnalysisResult | null {
+function getDraftAnalysis(checkDictionary = true): MoveAnalysisResult | null {
   if (draftPlacements.length === 0) return null
 
   const rack = getCurrentPlayer().rack
@@ -218,7 +235,7 @@ function getDraftAnalysis(): MoveAnalysisResult | null {
   return analyzeMove(
     gameState,
     placements,
-    dictionary ? { dictionary } : undefined,
+    checkDictionary && dictionary ? { dictionary } : undefined,
   )
 }
 
@@ -311,11 +328,13 @@ function renderRack(): string {
 }
 
 function renderPreview(analysis: MoveAnalysisResult | null): string {
+  const feedback = getMoveFeedbackMessage(analysis, validationStatus, botStatus)
+  if (feedback) {
+    const isError = Boolean(analysis && !analysis.ok) || Boolean(validationStatus)
+    return `<p class="${isError ? 'preview-error' : 'preview-hint'}" role="status">${escapeHtml(feedback)}</p>`
+  }
   if (botThinking) {
     return '<p class="preview-hint" role="status">Bot myśli…</p>'
-  }
-  if (botStatus) {
-    return `<p class="preview-hint" role="status">${escapeHtml(botStatus)}</p>`
   }
   if (hintStatus) {
     return `<p class="preview-hint" role="status">${escapeHtml(hintStatus)}</p>`
@@ -323,9 +342,7 @@ function renderPreview(analysis: MoveAnalysisResult | null): string {
   if (!analysis) {
     return '<p class="preview-hint">Wybierz płytkę ze stojaka albo wskaż pole kursorem.</p>'
   }
-  if (!analysis.ok) {
-    return `<p class="preview-error" role="status">${escapeHtml(analysis.message)}</p>`
-  }
+  if (!analysis.ok) return ''
 
   const words = analysis.proposal.words
     .map(({ word, score }) => `<span class="word-score">${escapeHtml(word)} <strong>+${score}</strong></span>`)
@@ -366,7 +383,8 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
     : null
   const player = getCurrentPlayer()
   const analysis = gameState.status === 'playing' ? getDraftAnalysis() : null
-  const canPlay = analysis?.ok === true
+  const geometryAnalysis = gameState.status === 'playing' ? getDraftAnalysis(false) : null
+  const canPlay = geometryAnalysis?.ok === true
   const isPlaying = gameState.status === 'playing'
   const canAct = isPlaying && !isBotTurn() && !botThinking
   const darkTheme = isDarkTheme()
@@ -433,25 +451,68 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           <button type="button" class="button button-primary" data-action="play" ${canPlay && canAct ? '' : 'disabled'}>Zagraj</button>
         </div>
         <div class="action-row action-row-secondary">
-          <button type="button" class="button" data-action="shuffle" ${canAct ? '' : 'disabled'}>Tasuj</button>
-          <button type="button" class="button button-pass" data-action="pass" ${canAct ? '' : 'disabled'}>Pas</button>
+          <button type="button" class="button button-pass" data-action="pass" ${canAct ? '' : 'disabled'}>Pomiń turę</button>
           <button type="button" class="button" data-action="hint" ${canAct && !hintBusy ? '' : 'disabled'}>${hintProposal ? 'Zatwierdź' : 'Podpowiedź'}</button>
+          <button type="button" class="button" data-action="shuffle" ${canAct ? '' : 'disabled'}>Mieszaj</button>
         </div>
       </footer>
     </main>
+    ${renderMoveApproval()}
     <dialog class="instructions-dialog" data-instructions-dialog aria-labelledby="instructions-title">
       <div class="instructions-content">
         <header class="instructions-header">
           <h2 id="instructions-title">Jak grać?</h2>
           <button type="button" class="button button-close" data-action="close-instructions" aria-label="Zamknij instrukcję">×</button>
         </header>
-        <ul>
-          <li>Wybierz płytkę ze stojaka i kliknij puste pole albo kliknij pole, by ustawić kursor, a potem wybieraj płytki ze stojaka. Kliknięcie tego samego pola zmienia kierunek: poziomo, pionowo, wyłączony.</li>
-          <li>Gdy kursor jest ustawiony, wpisuj litery z klawiatury — gra dobierze pasujące płytki ze stojaka. Backspace usuwa ostatnią i cofa kursor. Możesz też przeciągać płytki.</li>
-          <li>Pola 2L/3L mnożą wartość litery, a 2W/3W wartość całego słowa.</li>
-          <li>Mydło (blank) zastępuje dowolną literę i jest warte 0 punktów.</li>
-          <li>Pas kończy turę. „Tasuj” zmienia kolejność stojaka; wymiana płytek nie jest obecnie dostępna.</li>
-        </ul>
+        <div class="instructions-body">
+          <section class="instructions-section">
+            <h3>Zasady gry</h3>
+            <p><strong>Cel gry</strong> – układanie na planszy 15×15 powiązanych ze sobą polskich słów z płytek na stojaku i zdobycie większej liczby punktów niż przeciwnik (bot lub drugi gracz).</p>
+            <p><strong>Stojak</strong> – w odróżnieniu od klasycznego Scrabble każdy gracz ma na stojaku do 14 płytek zamiast 7, co ułatwia układanie dłuższych słów i rekompensuje brak wymiany liter.</p>
+            <p><strong>Pierwszy ruch</strong> – pierwsze słowo musi składać się z co najmniej dwóch liter, leżeć poziomo lub pionowo i przechodzić przez środkowe pole planszy.</p>
+          </section>
+
+          <section class="instructions-section">
+            <h3>Kolejne ruchy</h3>
+            <p>Każde następne słowo musi łączyć się z literami już leżącymi na planszy. Można przedłużać istniejące wyrazy, krzyżować je pod kątem prostym lub dokładać równolegle. Obowiązują trzy reguły:</p>
+            <ul>
+              <li>wszystkie płytki wyłożone w jednej turze muszą leżeć w jednej ciągłej linii (poziomej albo pionowej) – nie wolno układać słów po skosie ani w dwóch osobnych miejscach planszy naraz;</li>
+              <li>każda płytka stykająca się z inną płytką na sąsiednim polu musi tworzyć z nią poprawne słowo, tak jak w krzyżówce;</li>
+              <li>po zatwierdzeniu ruchu gra automatycznie dobiera nowe litery z woreczka, dopóki nie będzie pusty.</li>
+            </ul>
+          </section>
+
+          <section class="instructions-section">
+            <h3>Punktacja i pola premiowe</h3>
+            <p>Wartość słowa to suma punktów widocznych na płytkach powiększona o premie z planszy:</p>
+            <ul>
+              <li><strong>2L / 3L</strong> – podwaja lub potraja wartość pojedynczej litery położonej na tym polu;</li>
+              <li><strong>2W / 3W</strong> – podwaja lub potraja wartość całego ułożonego słowa;</li>
+              <li><strong>blank (pusta płytka)</strong> – zastępuje dowolną wybraną literę, ale zawsze ma wartość 0 punktów (także na polach 2L i 3L).</li>
+            </ul>
+            <p>Każde pole premiowe działa tylko w turze, w której kładziesz na nim płytkę. Jeżeli jednym ruchem utworzysz kilka słów naraz, punkty naliczają się za każde z nich.</p>
+          </section>
+
+          <section class="instructions-section">
+            <h3>Słownik i pasowanie</h3>
+            <p>Gra sprawdza słowa po kliknięciu <strong>Zagraj</strong>. Słowa spoza słownika wymagają ręcznego potwierdzenia, a w trybie dla dwóch graczy także akceptacji przeciwnika. Jeżeli ruch zostanie odrzucony, możesz go poprawić lub cofnąć bez utraty kolejki. W tej wersji gry nie ma wymiany liter z woreczka – jeżeli nie możesz lub nie chcesz ułożyć słowa, kliknij <strong>Pomiń turę</strong>.</p>
+          </section>
+
+          <section class="instructions-section">
+            <h3>Koniec gry</h3>
+            <p>Partia kończy się, gdy woreczek jest pusty i jeden z graczy wykorzysta wszystkie swoje płytki, albo gdy obaj gracze spasują dwa razy z rzędu. Wygrywa osoba z wyższym wynikiem.</p>
+          </section>
+
+          <section class="instructions-section">
+            <h3>Sterowanie</h3>
+            <ul>
+              <li><strong>Układanie liter</strong> – kliknij pole na planszy, żeby ustawić kursor (ponowne kliknięcie zmienia kierunek: poziomo/pionowo), a potem wybieraj litery ze stojaka lub wpisuj je z klawiatury. Płytki możesz też przeciągać bezpośrednio na planszę.</li>
+              <li><strong>Cofnij</strong> – zwraca płytki z bieżącej tury na stojak i przywraca kursor na pole startowe.</li>
+              <li><strong>Mieszaj</strong> – miesza kolejność płytek na stojaku.</li>
+              <li><strong>Podpowiedź</strong> – pierwsze kliknięcie pokazuje proponowane słowo na planszy i zmienia przycisk w <strong>Zatwierdź</strong>. Drugie kliknięcie od razu układa i zatwierdza ten ruch.</li>
+            </ul>
+          </section>
+        </div>
       </div>
     </dialog>
   `
@@ -465,6 +526,117 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   if (autoPanTarget && boardScale > 1) {
     panBoardToCellIfNeeded(autoPanTarget.row, autoPanTarget.col)
   }
+  if (pendingMoveApproval) {
+    const dialog = appRoot.querySelector<HTMLDialogElement>('[data-approval-dialog]')
+    if (dialog && !dialog.open) dialog.showModal()
+  }
+}
+
+function renderMoveApproval(): string {
+  if (!pendingMoveApproval) return ''
+
+  const { mainWord, crossWords, step, proposal } = pendingMoveApproval
+  const opponentIndex = (gameState.currentPlayerIndex + 1) % gameState.players.length
+  const activePlayer = getCurrentPlayer()
+  const opponent = gameState.players[opponentIndex]
+  const words = [mainWord, ...crossWords].filter((word): word is string => word !== null)
+  const prompt = step === 'main'
+    ? `${activePlayer.name}: czy na pewno chcesz uznać słowo ${mainWord}?`
+    : step === 'cross'
+      ? `${activePlayer.name}: czy na pewno chcesz uznać słowa ${crossWords.join(', ')}?`
+      : `${opponent?.name ?? 'Drugi gracz'}: czy akceptujesz słowo/słowa ${words.join(', ')}?`
+  const confirmLabel = step === 'opponent' ? 'Akceptuj' : 'Tak, uznaj'
+  const previewWords = proposal.words
+    .map(({ word, score }) => `<span class="approval-word">${escapeHtml(word)} <strong>+${score}</strong></span>`)
+    .join('')
+
+  return `
+    <dialog class="approval-dialog" data-approval-dialog aria-labelledby="approval-title">
+      <div class="approval-content">
+        <h2 id="approval-title">Potwierdzenie słów</h2>
+        <p>${escapeHtml(prompt)}</p>
+        <div class="approval-preview" aria-label="Podgląd słów i punktacji">${previewWords}</div>
+        <p class="approval-board-hint">Podgląd ułożenia płytek znajduje się na planszy za tym oknem.</p>
+        <div class="approval-actions">
+          <button type="button" class="button button-primary" data-action="approve-move">${confirmLabel}</button>
+          <button type="button" class="button" data-action="reject-move">Odrzuć</button>
+        </div>
+      </div>
+    </dialog>
+  `
+}
+
+function commitProposedMove(proposal: MoveProposal): void {
+  lastMove = makeLastMove(proposal, getCurrentPlayer().id)
+  gameState = commitMove(gameState, proposal)
+  clearHint()
+  pendingMoveApproval = null
+  validationStatus = ''
+  draftPlacements = []
+  draftStartCursor = null
+  selectedTileId = null
+  boardCursor = null
+  botStatus = ''
+  persistGameState()
+  render()
+  runBotTurn()
+}
+
+function beginMoveApproval(proposal: MoveProposal): void {
+  if (!dictionary) {
+    commitProposedMove(proposal)
+    return
+  }
+
+  const { mainWord, crossWords } = findUnknownMoveWords(proposal, dictionary)
+  if (!mainWord && crossWords.length === 0) {
+    commitProposedMove(proposal)
+    return
+  }
+
+  pendingMoveApproval = {
+    proposal,
+    mainWord,
+    crossWords,
+    step: mainWord ? 'main' : 'cross',
+  }
+  validationStatus = ''
+  render()
+}
+
+function approvePendingMove(): void {
+  const pending = pendingMoveApproval
+  if (!pending) return
+
+  const nextStep = getNextMoveApprovalStep(
+    pending.step,
+    pending.crossWords.length > 0,
+    gameMode === 'two-player',
+  )
+  if (nextStep) {
+    pendingMoveApproval = { ...pending, step: nextStep }
+    render()
+    return
+  }
+  commitProposedMove(pending.proposal)
+}
+
+function rejectPendingMove(): void {
+  const pending = pendingMoveApproval
+  if (!pending) return
+
+  if (pending.step === 'opponent') {
+    const opponentIndex = (gameState.currentPlayerIndex + 1) % gameState.players.length
+    const opponent = gameState.players[opponentIndex]
+    const words = [pending.mainWord, ...pending.crossWords]
+      .filter((word): word is string => word !== null)
+      .join(', ')
+    validationStatus = `${opponent?.name ?? 'Drugi gracz'} odrzucił słowo/słowa: ${words}.`
+  } else {
+    validationStatus = 'Ruch anulowany. Możesz poprawić lub cofnąć ułożone płytki.'
+  }
+  pendingMoveApproval = null
+  render()
 }
 
 function rebuildDictionary(): void {
@@ -692,6 +864,7 @@ function zoomToCell(row: number, col: number): void {
 
 function updateCurrentRack(rack: GameState['players'][number]['rack']): void {
   clearHint()
+  validationStatus = ''
   gameState = {
     ...gameState,
     players: gameState.players.map((player, index) =>
@@ -734,6 +907,7 @@ function placeDraftTile(tileId: string, row: number, col: number): void {
       : { row, col, direction: 'right' }
   }
   clearHint()
+  validationStatus = ''
   const placement = { row, col, tileId }
   draftPlacements = existingIndex < 0
     ? [...draftPlacements, placement]
@@ -1092,6 +1266,7 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (!(event.target instanceof Element)) return
+  if (event.target.matches('[data-approval-dialog]')) return
   if (event.target.matches('[data-instructions-dialog]')) {
     const dialog = event.target
     if (dialog instanceof HTMLDialogElement) dialog.close()
@@ -1101,6 +1276,14 @@ appRoot.addEventListener('click', (event) => {
   if (!button || !appRoot.contains(button)) return
 
   const action = button.dataset.action
+  if (action === 'approve-move') {
+    approvePendingMove()
+    return
+  }
+  if (action === 'reject-move') {
+    rejectPendingMove()
+    return
+  }
   if (action === 'help') {
     appRoot.querySelector<HTMLDialogElement>('[data-instructions-dialog]')?.showModal()
     return
@@ -1131,17 +1314,7 @@ appRoot.addEventListener('click', (event) => {
   }
   if (action === 'hint') {
     if (hintProposal) {
-      lastMove = makeLastMove(hintProposal, getCurrentPlayer().id)
-      gameState = commitMove(gameState, hintProposal)
-      clearHint()
-      draftPlacements = []
-      draftStartCursor = null
-      selectedTileId = null
-      boardCursor = null
-      botStatus = ''
-      persistGameState()
-      render()
-      runBotTurn()
+      commitProposedMove(hintProposal)
     } else {
       void showHint()
     }
@@ -1151,19 +1324,9 @@ appRoot.addEventListener('click', (event) => {
   if (gameState.status === 'finished') return
 
   if (action === 'play') {
-    const analysis = getDraftAnalysis()
+    const analysis = getDraftAnalysis(false)
     if (analysis?.ok) {
-      lastMove = makeLastMove(analysis.proposal, getCurrentPlayer().id)
-      gameState = commitMove(gameState, analysis.proposal)
-      clearHint()
-      draftPlacements = []
-      draftStartCursor = null
-      selectedTileId = null
-      boardCursor = null
-      botStatus = ''
-      persistGameState()
-      render()
-      runBotTurn()
+      beginMoveApproval(analysis.proposal)
     }
     return
   }
@@ -1173,6 +1336,7 @@ appRoot.addEventListener('click', (event) => {
     draftStartCursor = null
     selectedTileId = null
     clearHint()
+    validationStatus = ''
     render()
     return
   }
@@ -1272,6 +1436,13 @@ appRoot.addEventListener('click', (event) => {
       return
     }
     if (boardScale === 1) zoomToCell(row, col)
+  }
+})
+
+appRoot.addEventListener('cancel', (event) => {
+  const target = event.target
+  if (target instanceof HTMLDialogElement && target.matches('[data-approval-dialog]')) {
+    event.preventDefault()
   }
 })
 
