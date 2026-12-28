@@ -123,6 +123,7 @@ export async function findBotMove(
   const seen = new Set<string>()
   let candidatesEvaluated = 0
   let bestProposal: MoveProposal | null = null
+  let bestHeuristicScore = Number.NEGATIVE_INFINITY
   let stopReason: 'time-limit' | 'candidate-limit' | null = null
 
   async function searchLine(
@@ -185,11 +186,15 @@ export async function findBotMove(
               placements,
               { dictionary: options.dictionary },
             )
-            if (
-              result.ok &&
-              (!bestProposal || result.proposal.totalScore > bestProposal.totalScore)
-            ) {
-              bestProposal = result.proposal
+            if (result.ok) {
+              const shortWordPenalty = state.bag.length > 0
+                ? result.proposal.words.filter(({ word }) => word.length === 2).length * 6
+                : 0
+              const heuristicScore = result.proposal.totalScore - shortWordPenalty
+              if (heuristicScore > bestHeuristicScore) {
+                bestHeuristicScore = heuristicScore
+                bestProposal = result.proposal
+              }
             }
             if (candidatesEvaluated % YIELD_EVERY === 0) {
               await new Promise<void>((resolve) => setTimeout(resolve, 0))

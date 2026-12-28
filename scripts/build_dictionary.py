@@ -1,150 +1,206 @@
 #!/usr/bin/env python3
-"""Build a normalized Polish word list from a local UTF-8 source file.
-
-Obtain or export a local word list (for example from SJP.pl) before running this
-script, and check the source's terms before redistributing its contents.
-"""
+"""Build the common and profanity dictionaries from PoliMorf and a 50k list."""
 
 import argparse
-import hashlib
-import json
+import csv
+import re
+import unicodedata
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ALPHABET = set("ABCDEFGHIJKLMNOPQRSTUVWXYZĄĆĘŁŃÓŚŹŻ")
-MIN_WORD_LENGTH = 2
-MAX_WORD_LENGTH = 15
+WORD_PATTERN = re.compile(r"^[a-ząćęłńóśźż]{2,}$")
+DEFAULT_POLIMORF = ROOT / "data" / "raw" / "PoliMorf-0.6.7.tab"
+DEFAULT_POPULAR = ROOT / "data" / "raw" / "pl_50k.txt"
+DEFAULT_PROFANITY = ROOT / "data" / "raw" / "wulgaryzmy.txt"
+DEFAULT_NAMES = ROOT / "data" / "raw" / "first-names.txt"
+DEFAULT_DENY = ROOT / "data" / "raw" / "deny.txt"
+NAME_ALLOWLIST = {
+    "róża",
+    "jagoda",
+    "kalina",
+    "malina",
+    "nadzieja",
+    "wiara",
+    "miłość",
+    "sława",
+    "wiktoria",
+    "lila",
+    "maja",
+    "pola",
+}
+EXTRA_NAME_BLOCKLIST = {"abdul"}
+
+
+def read_text_lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8-sig").splitlines()
 
 
 def normalize_word(word: str) -> str:
-    normalized = word.strip().upper()
-    if not MIN_WORD_LENGTH <= len(normalized) <= MAX_WORD_LENGTH:
-        return ""
-    if any(
-        len(character.upper()) != 1 or character.upper() not in ALPHABET
-        for character in normalized
-    ):
-        return ""
-    return normalized
+    return unicodedata.normalize("NFC", word.strip()).lower()
 
 
-def build_words(input_path: Path) -> list[str]:
+def normalize_upper(word: str) -> str:
+    return normalize_word(word).upper()
+
+
+def read_word_set(path: Path, *, comments: bool = False) -> set[str]:
     words: set[str] = set()
-    for line in input_path.read_text(encoding="utf-8-sig").splitlines():
-        normalized = normalize_word(line)
+    for line in read_text_lines(path):
+        stripped = line.strip()
+        if not stripped or (comments and stripped.startswith("#")):
+            continue
+        first_field = stripped.split(None, 1)[0]
+        normalized = normalize_upper(first_field)
         if normalized:
             words.add(normalized)
-
-    return sorted(words)
-
-
-def read_word_list(input_path: Path) -> set[str]:
-    return set(build_words(input_path))
+    return words
 
 
-def read_frequency_set(input_path: Path, threshold: int) -> set[str]:
-    frequencies: set[str] = set()
-    for line in input_path.read_text(encoding="utf-8-sig").splitlines():
-        line = line.strip()
-        if not line:
-            continue
+def read_polimorf(path: Path) -> tuple[set[str], set[str], set[str]]:
+    words: set[str] = set()
+    names: set[str] = set()
+    pospolite_allow_forms: set[str] = set()
+    with path.open("r", encoding="utf-8-sig", newline="") as source:
+        reader = csv.reader(source, delimiter="\t")
+        for row in reader:
+            if len(row) < 4:
+                continue
 
-        parts = line.replace(",", " ").replace(";", " ").split()
-        normalized = normalize_word(parts[0]) if parts else ""
-        if not normalized:
-            continue
+            forma, lemat, tag, kategoria = (value.strip() for value in row[:4])
+            forma = unicodedata.normalize("NFC", forma)
+            lemat = unicodedata.normalize("NFC", lemat)
+            if not forma.islower() or not lemat.islower():
+                continue
+            if not WORD_PATTERN.fullmatch(forma):
+                continue
+            if kategoria == "imię":
+                names.add(normalize_upper(forma))
+            if (
+                kategoria == "pospolita"
+                and normalize_word(lemat) in NAME_ALLOWLIST
+            ):
+                pospolite_allow_forms.add(normalize_upper(forma))
+            if tag.startswith("interj") or tag.startswith("brev"):
+                continue
+            if tag.startswith("subst"):
+                if kategoria != "pospolita":
+                    continue
+            elif kategoria not in ("", "pospolita"):
+                continue
 
-        if len(parts) == 1:
-            frequencies.add(normalized)
-            continue
-
-        try:
-            count = int(parts[-1])
-        except ValueError:
-            frequencies.add(normalized)
-            continue
-
-        if count >= threshold:
-            frequencies.add(normalized)
-
-    return frequencies
-
-
-def write_word_list(output_path: Path, words: set[str]) -> bytes:
-    output = ("\n".join(sorted(words)) + "\n") if words else ""
-    output_bytes = output.encode("utf-8")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(output_bytes)
-    return output_bytes
+            words.add(normalize_upper(forma))
+    return words, names, pospolite_allow_forms
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Build casual and full offline Polish dictionaries.")
-    parser.add_argument("--input", required=True, type=Path, help="Local UTF-8 text file, one word per line.")
-    parser.add_argument(
-        "--output",
-        type=Path,
-        help="Legacy combined-output path (backward-compatible option).",
+def write_word_list(path: Path, words: set[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        ("\n".join(sorted(words)) + "\n") if words else "",
+        encoding="utf-8",
     )
-    parser.add_argument("--freq", type=Path, help="Popular words or word-frequency file.")
-    parser.add_argument("--allowlist", type=Path, help="Words that must be included in common.")
-    parser.add_argument("--denylist", type=Path, help="Words that must be excluded.")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Build common and profanity Polish dictionaries."
+    )
+    parser.add_argument("--polimorf", type=Path, default=DEFAULT_POLIMORF)
+    parser.add_argument("--popular", type=Path, default=DEFAULT_POPULAR)
     parser.add_argument(
-        "--threshold",
-        type=int,
-        default=1,
-        help="Minimum frequency for a word to enter common (default: 1).",
+        "--denylist",
+        nargs="?",
+        const=str(DEFAULT_DENY),
+        type=Path,
+        help="Manual denylist (default: data/raw/deny.txt when it exists)",
+    )
+    parser.add_argument(
+        "--blocklist-profanity",
+        nargs="?",
+        const=str(DEFAULT_PROFANITY),
+        type=Path,
+        help="Profanity blocklist (default: data/raw/wulgaryzmy.txt when it exists)",
+    )
+    parser.add_argument(
+        "--blocklist-names",
+        nargs="?",
+        const=str(DEFAULT_NAMES),
+        type=Path,
+        help="Foreign-name blocklist (default: data/raw/first-names.txt when it exists)",
     )
     parser.add_argument(
         "--common-output",
         type=Path,
         default=ROOT / "public" / "dictionary-common.txt",
-        help="Common dictionary output (default: public/dictionary-common.txt).",
     )
     parser.add_argument(
-        "--extended-output",
+        "--profanity-output",
         type=Path,
-        default=ROOT / "public" / "dictionary-extended.txt",
-        help="Extended dictionary output (default: public/dictionary-extended.txt).",
+        default=ROOT / "public" / "dictionary-profanity.txt",
     )
-    parser.add_argument("--manifest", type=Path, help="Optional JSON manifest output path.")
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    valid_words = set(build_words(args.input))
-    denylist = read_word_list(args.denylist) if args.denylist else set()
-    allowlist = read_word_list(args.allowlist) if args.allowlist else set()
-    frequencies = read_frequency_set(args.freq, args.threshold) if args.freq else set()
 
-    allowed_valid_words = valid_words - denylist
-    common = (allowed_valid_words & (allowlist | frequencies)) - denylist
-    common = common | (allowlist & allowed_valid_words)
-    extended = allowed_valid_words - common
+def main() -> None:
+    args = parse_args()
+
+    if not args.polimorf.exists():
+        raise FileNotFoundError(f"Missing PoliMorf file: {args.polimorf}")
+    if not args.popular.exists():
+        raise FileNotFoundError(f"Missing popular-word file: {args.popular}")
+
+    polimorf_words, polimorf_names, pospolite_allow_forms = read_polimorf(args.polimorf)
+    popular_words = read_word_set(args.popular)
+    intersection = polimorf_words & popular_words
+
+    denylist = set()
+    denylist_path = args.denylist
+    if denylist_path is None and DEFAULT_DENY.exists():
+        denylist_path = DEFAULT_DENY
+    if denylist_path is not None and denylist_path.exists():
+        denylist = read_word_set(denylist_path, comments=True)
+
+    if args.blocklist_profanity is not None:
+        profanity_path = args.blocklist_profanity
+    elif DEFAULT_PROFANITY.exists():
+        profanity_path = DEFAULT_PROFANITY
+    else:
+        profanity_path = None
+
+    profanity = set()
+    if profanity_path is not None:
+        if profanity_path.exists():
+            profanity = intersection & read_word_set(profanity_path)
+
+    name_allow_forms = {
+        normalize_upper(word)
+        for word in NAME_ALLOWLIST
+    } | pospolite_allow_forms
+
+    names_path = args.blocklist_names
+    if names_path is None and DEFAULT_NAMES.exists():
+        names_path = DEFAULT_NAMES
+    external_names = (
+        read_word_set(names_path)
+        if names_path is not None and names_path.exists()
+        else set()
+    )
+    removed_names = intersection & (
+        (polimorf_names | external_names | {
+            normalize_upper(word)
+            for word in EXTRA_NAME_BLOCKLIST
+        }) - name_allow_forms
+    )
+
+    profanity -= denylist
+    common = intersection - profanity - denylist - removed_names
 
     write_word_list(args.common_output, common)
-    write_word_list(args.extended_output, extended)
+    write_word_list(args.profanity_output, profanity)
 
-    combined = common | extended
-    if args.output:
-        write_word_list(args.output, combined)
-
-    if args.manifest:
-        combined_output = (
-            ("\n".join(sorted(combined)) + "\n").encode("utf-8")
-            if combined
-            else b""
-        )
-        manifest = {
-            "entries": len(combined),
-            "sha256": hashlib.sha256(combined_output).hexdigest(),
-            "commonEntries": len(common),
-            "extendedEntries": len(extended),
-        }
-        args.manifest.parent.mkdir(parents=True, exist_ok=True)
-        args.manifest.write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+    print(f"common={len(common)}")
+    print(f"profanity={len(profanity)}")
+    print("removed-names=" + ",".join(sorted(removed_names)[:30]))
 
 
 if __name__ == "__main__":

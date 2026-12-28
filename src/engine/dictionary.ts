@@ -8,6 +8,17 @@ export interface ModeAwareDictionary extends WordDictionary {
   hasInMode(word: string, mode: DictionaryMode): boolean
 }
 
+export function createValidationDictionary(
+  common: WordDictionary,
+  profanity: WordDictionary,
+): WordDictionary {
+  return {
+    has(word: string): boolean {
+      return common.has(word) || profanity.has(word)
+    },
+  }
+}
+
 export function parseDictionary(rawText: string): Set<string> {
   return new Set(
     rawText

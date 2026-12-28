@@ -71,6 +71,53 @@ describe('bot move search', () => {
     expect(result).toMatchObject({ kind: 'pass', reason: 'no-move' })
   })
 
+  it('prefers a longer word over a two-letter word while tiles remain in the bag', async () => {
+    const state = makeState([
+      makeTile('a', 'A', 2),
+      makeTile('b', 'B'),
+      makeTile('c', 'C'),
+      makeTile('d', 'D'),
+      makeTile('e', 'E'),
+    ])
+    state.bag = [makeTile('bag', 'F')]
+    const result = await findBotMove(state, {
+      dictionary: new Set(['AB', 'CDE']),
+    })
+
+    expect(result.kind).toBe('move')
+    if (result.kind !== 'move') return
+    expect(result.proposal.words.map(({ word }) => word)).toContain('CDE')
+  })
+
+  it('keeps a two-letter move available when it is the only legal move', async () => {
+    const state = makeState([makeTile('a', 'A'), makeTile('b', 'B')])
+    state.bag = [makeTile('bag', 'C')]
+    const result = await findBotMove(state, {
+      dictionary: new Set(['AB']),
+    })
+
+    expect(result.kind).toBe('move')
+    if (result.kind !== 'move') return
+    expect(result.proposal.words.map(({ word }) => word)).toContain('AB')
+  })
+
+  it('does not penalize two-letter words after the bag is empty', async () => {
+    const state = makeState([
+      makeTile('a', 'A', 2),
+      makeTile('b', 'B'),
+      makeTile('c', 'C'),
+      makeTile('d', 'D'),
+      makeTile('e', 'E'),
+    ])
+    const result = await findBotMove(state, {
+      dictionary: new Set(['AB', 'CDE']),
+    })
+
+    expect(result.kind).toBe('move')
+    if (result.kind !== 'move') return
+    expect(result.proposal.words.map(({ word }) => word)).toContain('AB')
+  })
+
   it('finds a word from late slots in a full rack with difficult Polish letters', async () => {
     const state = makeState([])
     const rack = createEmptyRack()

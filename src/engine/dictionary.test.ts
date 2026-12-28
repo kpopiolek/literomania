@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { createModeAwareDictionary, parseDictionary } from './dictionary.ts'
+import {
+  createModeAwareDictionary,
+  createValidationDictionary,
+  parseDictionary,
+} from './dictionary.ts'
 
 describe('dictionary parsing', () => {
   it('trims, normalizes, and deduplicates entries including Polish letters', () => {
@@ -21,5 +25,15 @@ describe('dictionary parsing', () => {
     expect(dictionary.hasInMode('KOT', 'casual')).toBe(true)
     expect(dictionary.hasInMode('RAZ', 'casual')).toBe(false)
     expect(dictionary.hasInMode('RAZ', 'full')).toBe(true)
+  })
+
+  it('creates validation dictionary without merging sets', () => {
+    const common = parseDictionary('KOT\nPIES')
+    const profanity = parseDictionary('CHOLERA')
+    const dictionary = createValidationDictionary(common, profanity)
+
+    expect(dictionary.has('KOT')).toBe(true)
+    expect(dictionary.has('CHOLERA')).toBe(true)
+    expect(dictionary.has('BRAK')).toBe(false)
   })
 })

@@ -1,15 +1,19 @@
 import './style.css'
 import {
-  createModeAwareDictionary,
+  createValidationDictionary,
   parseDictionary,
-  type DictionaryMode,
-  type ModeAwareDictionary,
+  type WordDictionary,
 } from './engine/dictionary.ts'
 import { findBotMove } from './engine/bot.ts'
 import { analyzeMove, commitMove, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
-import type { GameState, MoveAnalysisResult, TilePlacement } from './engine/types.ts'
+import type {
+  GameState,
+  MoveAnalysisResult,
+  MoveProposal,
+  TilePlacement,
+} from './engine/types.ts'
 
 interface DraftPlacement {
   row: number
@@ -65,22 +69,24 @@ function createGameState(mode: GameMode): GameState {
 
 let gameState = createGameState(gameMode)
 let draftPlacements: DraftPlacement[] = []
+let draftStartCursor: BoardCursor | null = null
 let selectedTileId: string | null = null
 let boardCursor: BoardCursor | null = null
 let botThinking = false
 let botStatus = ''
 let botTurnRequestId = 0
+let hintProposal: MoveProposal | null = null
+let hintStatus = ''
+let hintBusy = false
+let hintRequestId = 0
 let boardScale = 1
 let pointerInteraction: PointerInteraction | null = null
 let pinchInteraction: PinchInteraction | null = null
 const boardPointers = new Map<number, BoardPointer>()
 let suppressNextClick = false
 let commonDictionary: Set<string> | null = null
-let extendedDictionary: Set<string> | null = null
-let dictionary: ModeAwareDictionary | null = null
-const storedDictionaryMode = localStorage.getItem('literomania-dictionary-mode')
-let dictionaryMode: DictionaryMode =
-  storedDictionaryMode === 'full' ? 'full' : 'casual'
+let profanityDictionary: Set<string> | null = null
+let dictionary: WordDictionary | null = null
 let dictionaryStatus = 'Słownik ładuje się'
 
 const storedTheme = localStorage.getItem('literomania-theme')
@@ -110,13 +116,27 @@ function isBotTurn(): boolean {
   return gameMode === 'solo' && gameState.currentPlayerIndex === 1
 }
 
+function hasGameProgress(): boolean {
+  return gameState.history.length > 0 ||
+    gameState.board.some((row) => row.some((square) => square.tile !== null))
+}
+
+function clearHint(): void {
+  hintRequestId += 1
+  hintProposal = null
+  hintStatus = ''
+  hintBusy = false
+}
+
 function resetGame(mode: GameMode = gameMode): void {
   gameMode = mode
   botTurnRequestId += 1
   botThinking = false
   botStatus = ''
+  clearHint()
   gameState = createGameState(gameMode)
   draftPlacements = []
+  draftStartCursor = null
   selectedTileId = null
   boardCursor = null
   boardScale = 1
@@ -137,7 +157,7 @@ function getDraftAnalysis(): MoveAnalysisResult | null {
   return analyzeMove(
     gameState,
     placements,
-    dictionary ? { dictionary, mode: dictionaryMode } : undefined,
+    dictionary ? { dictionary } : undefined,
   )
 }
 
@@ -158,9 +178,13 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
       const draft = draftPlacements.find(
         (placement) => placement.row === row && placement.col === col,
       )
+      const hintedPlacement = hintProposal?.placements.find(
+        (placement) => placement.row === row && placement.col === col,
+      )
       const tile = draft
         ? rack.find((rackTile) => rackTile?.id === draft.tileId) ?? null
-        : square.tile
+        : hintedPlacement?.tile ?? square.tile
+      const isHint = !draft && hintedPlacement !== undefined && square.tile === null
       const isStart = row === 7 && col === 7
       const bonusClass = isStart
         ? 'premium-start'
@@ -168,7 +192,7 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
           ? `premium-${square.bonus}`
           : ''
       const tileClass = tile
-        ? `tile ${getPointClass(tile.points, tile.letter)} ${draft ? 'tile-draft' : 'tile-committed'}`
+        ? `tile ${getPointClass(tile.points, tile.letter)} ${draft ? 'tile-draft' : isHint ? 'tile-hint' : 'tile-committed'}`
         : ''
       const cursorClass = boardCursor?.row === row && boardCursor.col === col
         ? 'board-cell-cursor'
@@ -183,7 +207,7 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
         ? `<span class="draft-score-badge" aria-label="Suma ruchu +${analysis.proposal.totalScore}">+${analysis.proposal.totalScore}</span>`
         : ''
       const tileDescription = tile
-        ? `, ${draft ? 'tymczasowa płytka' : 'zatwierdzona płytka'} ${tile.letter}, ${tile.points} pkt`
+        ? `, ${draft ? 'tymczasowa płytka' : isHint ? 'proponowana płytka' : 'zatwierdzona płytka'} ${tile.letter}, ${tile.points} pkt`
         : square.bonus
           ? `, premia ${square.bonus}`
           : isStart
@@ -222,6 +246,9 @@ function renderPreview(analysis: MoveAnalysisResult | null): string {
   }
   if (botStatus) {
     return `<p class="preview-hint" role="status">${escapeHtml(botStatus)}</p>`
+  }
+  if (hintStatus) {
+    return `<p class="preview-hint" role="status">${escapeHtml(hintStatus)}</p>`
   }
   if (!analysis) {
     return '<p class="preview-hint">Wybierz płytkę ze stojaka albo wskaż pole kursorem.</p>'
@@ -278,8 +305,8 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   appRoot.innerHTML = `
     <header class="topbar">
       <div class="toolbar-row">
-        <button type="button" class="button button-menu" data-action="dictionary-toggle" aria-label="Tryb słownika: ${dictionaryMode === 'casual' ? 'Towarzyski' : 'Pełny'}" title="Przełącz tryb słownika">${dictionaryMode === 'casual' ? 'Towarzyski' : 'Pełny'}</button>
         <div class="topbar-actions">
+          <button type="button" class="button button-help" data-action="help" aria-label="Instrukcja" title="Instrukcja">?</button>
           <button type="button" class="button button-zoom" data-action="zoom" aria-label="${boardScale > 1 ? 'Oddal planszę' : 'Przybliż planszę'}" aria-pressed="${boardScale > 1}">${boardScale > 1 ? '1×' : 'Zoom'}</button>
           <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
           <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
@@ -312,20 +339,42 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
 
       <div class="move-info">
         <div class="move-preview" aria-live="polite">${renderPreview(analysis)}</div>
-        <span class="dictionary-status" role="status" title="${escapeHtml(dictionaryStatus)}">${escapeHtml(dictionaryStatus)}</span>
-        <span class="bag-info" aria-label="Płytek w woreczku">Woreczek: ${gameState.bag.length}</span>
+        <div class="move-meta">
+          <span class="dictionary-status" role="status">${escapeHtml(dictionaryStatus)}</span>
+          <span class="bag-info" aria-label="Płytek w woreczku">Woreczek: ${gameState.bag.length}</span>
+        </div>
       </div>
 
       <section class="play-panel" aria-label="Stojak i ruch">
         <div class="rack-grid" aria-label="Stojak gracza ${escapeHtml(player.name)}">${renderRack()}</div>
       </section>
       <footer class="action-grid">
-        <button type="button" class="button button-pass" data-action="pass" ${canAct ? '' : 'disabled'}>Pas</button>
-        <button type="button" class="button" data-action="shuffle" ${canAct ? '' : 'disabled'}>Tasuj</button>
-        <button type="button" class="button" data-action="undo" ${canAct && draftPlacements.length > 0 ? '' : 'disabled'}>Cofnij</button>
-        <button type="button" class="button button-primary" data-action="play" ${canPlay && canAct ? '' : 'disabled'}>Zagraj</button>
+        <div class="action-row action-row-primary">
+          <button type="button" class="button" data-action="undo" ${canAct && draftPlacements.length > 0 ? '' : 'disabled'}>Cofnij</button>
+          <button type="button" class="button button-primary" data-action="play" ${canPlay && canAct ? '' : 'disabled'}>Zagraj</button>
+        </div>
+        <div class="action-row action-row-secondary">
+          <button type="button" class="button" data-action="shuffle" ${canAct ? '' : 'disabled'}>Tasuj</button>
+          <button type="button" class="button button-pass" data-action="pass" ${canAct ? '' : 'disabled'}>Pas</button>
+          <button type="button" class="button" data-action="hint" ${canAct && !hintBusy ? '' : 'disabled'}>Podpowiedź</button>
+        </div>
       </footer>
     </main>
+    <dialog class="instructions-dialog" data-instructions-dialog aria-labelledby="instructions-title">
+      <div class="instructions-content">
+        <header class="instructions-header">
+          <h2 id="instructions-title">Jak grać?</h2>
+          <button type="button" class="button button-close" data-action="close-instructions" aria-label="Zamknij instrukcję">×</button>
+        </header>
+        <ul>
+          <li>Wybierz płytkę ze stojaka i kliknij puste pole albo kliknij pole, by ustawić kursor, a potem wybieraj płytki ze stojaka. Kliknięcie tego samego pola zmienia kierunek: poziomo, pionowo, wyłączony.</li>
+          <li>Gdy kursor jest ustawiony, wpisuj litery z klawiatury — gra dobierze pasujące płytki ze stojaka. Backspace usuwa ostatnią i cofa kursor. Możesz też przeciągać płytki.</li>
+          <li>Pola 2L/3L mnożą wartość litery, a 2W/3W wartość całego słowa.</li>
+          <li>Mydło (blank) zastępuje dowolną literę i jest warte 0 punktów.</li>
+          <li>Pas kończy turę. „Tasuj” zmienia kolejność stojaka; wymiana płytek nie jest obecnie dostępna.</li>
+        </ul>
+      </div>
+    </dialog>
   `
   if (previousScroll) {
     const viewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
@@ -341,7 +390,10 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
 
 function rebuildDictionary(): void {
   dictionary = commonDictionary
-    ? createModeAwareDictionary(commonDictionary, extendedDictionary)
+    ? createValidationDictionary(
+        commonDictionary,
+        profanityDictionary ?? new Set<string>(),
+      )
     : null
 }
 
@@ -357,14 +409,8 @@ async function loadCommonDictionary(): Promise<void> {
     }
     commonDictionary = parsed
     rebuildDictionary()
-    if (dictionaryMode === 'full') {
-      dictionaryStatus = 'Ładowanie pełnego słownika'
-      render()
-      runBotTurn()
-      void loadExtendedDictionary()
-      return
-    }
-    dictionaryStatus = 'Słownik Towarzyski aktywny'
+    dictionaryStatus = 'Ładowanie słownika wulgaryzmów'
+    void loadProfanityDictionary()
   } catch (error) {
     commonDictionary = null
     rebuildDictionary()
@@ -375,29 +421,26 @@ async function loadCommonDictionary(): Promise<void> {
   runBotTurn()
 }
 
-async function loadExtendedDictionary(): Promise<void> {
-  if (extendedDictionary) return
+async function loadProfanityDictionary(): Promise<void> {
+  if (profanityDictionary) return
 
-  dictionaryStatus = 'Ładowanie pełnego słownika'
+  dictionaryStatus = 'Ładowanie słownika wulgaryzmów'
   render()
   try {
-    const response = await fetch('/dictionary-extended.txt')
+    const response = await fetch('/dictionary-profanity.txt')
     if (!response.ok) {
       throw new Error(`Odpowiedź HTTP ${response.status}`)
     }
     const parsed = parseDictionary(await response.text())
-    if (parsed.size === 0) {
-      throw new Error('Plik słownika rozszerzonego nie zawiera żadnych haseł.')
-    }
-    extendedDictionary = parsed
+    profanityDictionary = parsed
     rebuildDictionary()
-    dictionaryStatus = 'Tryb Pełny aktywny'
+    dictionaryStatus = 'Słownik aktywny'
   } catch (error) {
     rebuildDictionary()
     dictionaryStatus = commonDictionary
-      ? 'Tryb Pełny: używany wspólny słownik'
+      ? 'Używany tylko słownik podstawowy'
       : 'Walidacja wyłączona'
-    console.error('Nie udało się załadować /dictionary-extended.txt.', error)
+    console.error('Nie udało się załadować /dictionary-profanity.txt.', error)
   }
   render()
 }
@@ -431,11 +474,13 @@ function runBotTurn(): void {
       gameState = result.kind === 'move'
         ? commitMove(gameState, result.proposal)
         : passTurn(gameState)
+      clearHint()
       botStatus = result.kind === 'pass'
         ? 'Bot nie znalazł legalnego ruchu i spasował.'
         : ''
       botThinking = false
       draftPlacements = []
+      draftStartCursor = null
       selectedTileId = null
       boardCursor = null
       botTurnRequestId += 1
@@ -444,15 +489,62 @@ function runBotTurn(): void {
       console.error('Bot nie mógł wykonać ruchu; zamiast tego wykona pas.', error)
       if (requestId !== botTurnRequestId || gameState !== turnState) return
       gameState = passTurn(gameState)
+      clearHint()
       botStatus = 'Wystąpił błąd bota — wykonano pas.'
       botThinking = false
       draftPlacements = []
+      draftStartCursor = null
       selectedTileId = null
       boardCursor = null
       botTurnRequestId += 1
       render()
     })
   }, 0)
+}
+
+async function showHint(): Promise<void> {
+  if (hintBusy || isBotTurn() || botThinking || gameState.status !== 'playing') return
+  clearHint()
+  const requestId = hintRequestId
+  if (draftPlacements.length > 0) {
+    hintStatus = 'Cofnij najpierw ułożone płytki, aby zobaczyć podpowiedź.'
+    render()
+    return
+  }
+  if (!dictionary) {
+    hintStatus = 'Słownik jest niedostępny — nie można obliczyć podpowiedzi.'
+    render()
+    return
+  }
+
+  const turnState = gameState
+  const activeDictionary = dictionary
+  hintBusy = true
+  hintStatus = 'Szukam podpowiedzi…'
+  render()
+
+  try {
+    const result = await findBotMove(turnState, {
+      dictionary: activeDictionary,
+      strategy: 'casual',
+    })
+    if (requestId !== hintRequestId || gameState !== turnState) return
+    hintBusy = false
+    if (result.kind === 'move') {
+      hintProposal = result.proposal
+      const words = result.proposal.words.map(({ word }) => word).join(', ')
+      hintStatus = `Podpowiedź: ${words} (+${result.proposal.totalScore} pkt). Zaznaczono ją na planszy.`
+    } else {
+      hintStatus = 'Brak legalnego ruchu dla tego stojaka.'
+    }
+    render()
+  } catch (error) {
+    if (requestId !== hintRequestId || gameState !== turnState) return
+    console.error('Nie udało się obliczyć podpowiedzi.', error)
+    hintBusy = false
+    hintStatus = 'Nie udało się obliczyć podpowiedzi.'
+    render()
+  }
 }
 
 function panBoardToCellIfNeeded(row: number, col: number): void {
@@ -513,6 +605,7 @@ function zoomToCell(row: number, col: number): void {
 }
 
 function updateCurrentRack(rack: GameState['players'][number]['rack']): void {
+  clearHint()
   gameState = {
     ...gameState,
     players: gameState.players.map((player, index) =>
@@ -548,6 +641,12 @@ function placeDraftTile(tileId: string, row: number, col: number): void {
   if (otherDraft) return
 
   const existingIndex = draftPlacements.findIndex((placement) => placement.tileId === tileId)
+  if (existingIndex < 0 && draftPlacements.length === 0) {
+    draftStartCursor = boardCursor
+      ? { ...boardCursor }
+      : { row, col, direction: 'right' }
+  }
+  clearHint()
   const placement = { row, col, tileId }
   draftPlacements = existingIndex < 0
     ? [...draftPlacements, placement]
@@ -563,7 +662,47 @@ function moveDraftToRack(tileId: string, rackIndex: number): void {
     updateCurrentRack(swapRackSlots(rack, sourceIndex, rackIndex))
   }
   draftPlacements = draftPlacements.filter((placement) => placement.tileId !== tileId)
+  if (draftPlacements.length === 0) draftStartCursor = null
+  clearHint()
   selectedTileId = null
+}
+
+function undoAutoPlacement(): boolean {
+  if (!boardCursor || draftPlacements.length === 0 || isBotTurn() || botThinking) {
+    return false
+  }
+
+  const rowStep = boardCursor.direction === 'down' ? 1 : 0
+  const colStep = boardCursor.direction === 'right' ? 1 : 0
+  let row = boardCursor.row
+  let col = boardCursor.col
+  const cursorHasDraft = draftPlacements.some(
+    (placement) => placement.row === row && placement.col === col,
+  )
+  if (!cursorHasDraft) {
+    row -= rowStep
+    col -= colStep
+  }
+
+  while (row >= 0 && col >= 0) {
+    const draftIndex = draftPlacements.findIndex(
+      (placement) => placement.row === row && placement.col === col,
+    )
+    if (draftIndex >= 0) {
+      draftPlacements = draftPlacements.filter((_, index) => index !== draftIndex)
+      boardCursor = { row, col, direction: boardCursor.direction }
+      if (draftPlacements.length === 0) draftStartCursor = null
+      selectedTileId = null
+      clearHint()
+      render({ row, col })
+      return true
+    }
+
+    row -= rowStep
+    col -= colStep
+  }
+
+  return false
 }
 
 function updateDropHighlight(target: HTMLElement | null): void {
@@ -770,6 +909,50 @@ appRoot.addEventListener('pointercancel', (event) => {
   clearPointerInteraction()
 })
 
+document.addEventListener('keydown', (event) => {
+  const target = event.target
+  if (
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      target.closest('[data-instructions-dialog]'))
+  ) {
+    return
+  }
+  if (event.defaultPrevented) return
+  if (event.key === 'Backspace') {
+    if (undoAutoPlacement()) event.preventDefault()
+    return
+  }
+  if (
+    !/^[A-ZĄĆĘŁŃÓŚŹŻ]$/iu.test(event.key) ||
+    !boardCursor ||
+    isBotTurn() ||
+    botThinking ||
+    gameState.status !== 'playing'
+  ) {
+    return
+  }
+
+  const letter = event.key.toLocaleUpperCase('pl-PL')
+  const draftedTileIds = new Set(draftPlacements.map(({ tileId }) => tileId))
+  const tile = getCurrentPlayer().rack.find((rackTile) =>
+    rackTile &&
+    !rackTile.isBlank &&
+    rackTile.letter.toLocaleUpperCase('pl-PL') === letter &&
+    !draftedTileIds.has(rackTile.id),
+  )
+  const targetCell = findNextOpenCell(boardCursor, true)
+  if (!tile || !targetCell) return
+
+  placeDraftTile(tile.id, targetCell.row, targetCell.col)
+  boardCursor = findNextOpenCell(targetCell) ?? targetCell
+  event.preventDefault()
+  render({ row: boardCursor.row, col: boardCursor.col })
+})
+
 appRoot.addEventListener('change', (event) => {
   if (!(event.target instanceof HTMLSelectElement)) return
   if (event.target.dataset.action !== 'game-mode') return
@@ -785,22 +968,21 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (!(event.target instanceof Element)) return
+  if (event.target.matches('[data-instructions-dialog]')) {
+    const dialog = event.target
+    if (dialog instanceof HTMLDialogElement) dialog.close()
+    return
+  }
   const button = event.target.closest('button')
   if (!button || !appRoot.contains(button)) return
 
   const action = button.dataset.action
-  if (action === 'dictionary-toggle') {
-    dictionaryMode = dictionaryMode === 'casual' ? 'full' : 'casual'
-    localStorage.setItem('literomania-dictionary-mode', dictionaryMode)
-    if (dictionaryMode === 'full') {
-      void loadExtendedDictionary()
-    } else {
-      rebuildDictionary()
-      dictionaryStatus = commonDictionary
-        ? 'Słownik Towarzyski aktywny'
-        : 'Walidacja wyłączona'
-      render()
-    }
+  if (action === 'help') {
+    appRoot.querySelector<HTMLDialogElement>('[data-instructions-dialog]')?.showModal()
+    return
+  }
+  if (action === 'close-instructions') {
+    appRoot.querySelector<HTMLDialogElement>('[data-instructions-dialog]')?.close()
     return
   }
   if (action === 'theme-toggle') {
@@ -815,7 +997,17 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'new-game') {
+    if (
+      hasGameProgress() &&
+      !window.confirm('Rozpocząć nową grę? Bieżąca partia zostanie utracona.')
+    ) {
+      return
+    }
     resetGame()
+    return
+  }
+  if (action === 'hint') {
+    void showHint()
     return
   }
   if (isBotTurn() || botThinking) return
@@ -825,7 +1017,9 @@ appRoot.addEventListener('click', (event) => {
     const analysis = getDraftAnalysis()
     if (analysis?.ok) {
       gameState = commitMove(gameState, analysis.proposal)
+      clearHint()
       draftPlacements = []
+      draftStartCursor = null
       selectedTileId = null
       boardCursor = null
       botStatus = ''
@@ -835,8 +1029,11 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'undo') {
+    boardCursor = draftStartCursor ? { ...draftStartCursor } : boardCursor
     draftPlacements = []
+    draftStartCursor = null
     selectedTileId = null
+    clearHint()
     render()
     return
   }
@@ -848,7 +1045,9 @@ appRoot.addEventListener('click', (event) => {
   }
   if (action === 'pass') {
     gameState = passTurn(gameState)
+    clearHint()
     draftPlacements = []
+    draftStartCursor = null
     selectedTileId = null
     boardCursor = null
     botStatus = ''
@@ -867,7 +1066,7 @@ appRoot.addEventListener('click', (event) => {
         const target = findNextOpenCell(boardCursor, true)
         if (target) {
           placeDraftTile(tile.id, target.row, target.col)
-          boardCursor = findNextOpenCell(target)
+          boardCursor = findNextOpenCell(target) ?? target
           autoPanTarget = boardCursor ?? target
         }
       }
@@ -896,7 +1095,9 @@ appRoot.addEventListener('click', (event) => {
     )
     if (existingDraft >= 0) {
       draftPlacements = draftPlacements.filter((_, index) => index !== existingDraft)
+      if (draftPlacements.length === 0) draftStartCursor = null
       selectedTileId = null
+      clearHint()
       render()
       return
     }
