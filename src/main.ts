@@ -10,6 +10,29 @@ interface DraftPlacement {
   tileId: string
 }
 
+interface BoardCursor {
+  row: number
+  col: number
+  direction: 'right' | 'down'
+}
+
+type ThemePreference = 'light' | 'dark' | 'system'
+
+type DragSource =
+  | { kind: 'rack'; tileId: string }
+  | { kind: 'draft'; tileId: string }
+
+interface PointerInteraction {
+  pointerId: number
+  startX: number
+  startY: number
+  source: DragSource | null
+  origin: HTMLElement
+  dragging: boolean
+  scrollLeft: number
+  scrollTop: number
+}
+
 const app = document.querySelector<HTMLDivElement>('#app')
 if (!app) throw new Error('Missing app root')
 const appRoot = app
@@ -17,6 +40,15 @@ const appRoot = app
 let gameState = createInitialGameState(['Gracz 1', 'Gracz 2'])
 let draftPlacements: DraftPlacement[] = []
 let selectedTileId: string | null = null
+let boardCursor: BoardCursor | null = null
+let boardZoomed = false
+let pointerInteraction: PointerInteraction | null = null
+let suppressNextClick = false
+let lastBoardTap: { row: number; col: number; time: number } | null = null
+
+const storedTheme = localStorage.getItem('literomania-theme')
+let themePreference: ThemePreference =
+  storedTheme === 'light' || storedTheme === 'dark' ? storedTheme : 'system'
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
@@ -50,13 +82,16 @@ function getDraftAnalysis(): MoveAnalysisResult | null {
   return analyzeMove(gameState, placements)
 }
 
-function getPointClass(points: number): string {
-  if (points >= 5) return 'points-5'
+function getPointClass(points: number, letter: string): string {
+  if (letter === 'Ć' || letter === 'Ń' || letter === 'Ź') return 'points-highest'
+  if (points >= 6) return 'points-6-9'
+  if (points === 5) return 'points-5'
   return `points-${points}`
 }
 
-function renderBoard(): string {
+function renderBoard(analysis: MoveAnalysisResult | null): string {
   const rack = getCurrentPlayer().rack
+  const lastDraft = analysis?.ok ? draftPlacements[draftPlacements.length - 1] : null
 
   return Array.from({ length: 15 }, (_, row) =>
     Array.from({ length: 15 }, (_, col) => {
@@ -74,11 +109,20 @@ function renderBoard(): string {
           ? `premium-${square.bonus}`
           : ''
       const tileClass = tile
-        ? `tile ${getPointClass(tile.points)} ${draft ? 'tile-draft' : 'tile-committed'}`
+        ? `tile ${getPointClass(tile.points, tile.letter)} ${draft ? 'tile-draft' : 'tile-committed'}`
+        : ''
+      const cursorClass = boardCursor?.row === row && boardCursor.col === col
+        ? 'board-cell-cursor'
         : ''
       const content = tile
         ? `<span class="tile-letter">${escapeHtml(tile.letter)}</span><span class="tile-points">${tile.points}</span>`
         : `<span class="square-label">${isStart ? '★' : square.bonus ?? ''}</span>`
+      const cursor = cursorClass
+        ? `<span class="cursor-marker" aria-hidden="true">${boardCursor?.direction === 'right' ? '→' : '↓'}</span>`
+        : ''
+      const scoreBadge = lastDraft?.row === row && lastDraft.col === col && analysis?.ok
+        ? `<span class="draft-score-badge" aria-label="Suma ruchu +${analysis.proposal.totalScore}">+${analysis.proposal.totalScore}</span>`
+        : ''
       const tileDescription = tile
         ? `, ${draft ? 'tymczasowa płytka' : 'zatwierdzona płytka'} ${tile.letter}, ${tile.points} pkt`
         : square.bonus
@@ -87,7 +131,7 @@ function renderBoard(): string {
             ? ', pole startowe'
             : ', puste'
 
-      return `<button type="button" class="board-cell ${bonusClass} ${tileClass}" data-cell-row="${row}" data-cell-col="${col}" aria-label="Wiersz ${row + 1}, kolumna ${col + 1}${tileDescription}">${content}</button>`
+      return `<button type="button" class="board-cell ${bonusClass} ${tileClass} ${cursorClass}" data-cell-row="${row}" data-cell-col="${col}" aria-label="Wiersz ${row + 1}, kolumna ${col + 1}${tileDescription}${cursorClass ? ', kursor aktywny' : ''}">${content}${cursor}${scoreBadge}</button>`
     }).join(''),
   ).join('')
 }
@@ -99,18 +143,19 @@ function renderRack(): string {
   return player.rack.map((tile, index) => {
     const visibleTile = tile && !draftedTileIds.has(tile.id) ? tile : null
     const selected = visibleTile?.id === selectedTileId
-    const disabled = gameState.status === 'finished' || (!visibleTile && !selectedTileId)
+    const disabled = gameState.status === 'finished' ||
+      (!visibleTile && !selectedTileId && draftPlacements.length === 0)
     const tileContent = visibleTile
       ? `<span class="tile-letter">${escapeHtml(visibleTile.letter)}</span><span class="tile-points">${visibleTile.points}</span>`
       : ''
 
-    return `<button type="button" class="rack-slot ${visibleTile ? `tile ${getPointClass(visibleTile.points)}` : 'rack-slot-empty'}${selected ? ' rack-slot-selected' : ''}" data-rack-index="${index}" aria-label="Slot ${index + 1}${visibleTile ? `, ${visibleTile.letter}, ${visibleTile.points} pkt` : ', pusty'}${selected ? ', zaznaczony' : ''}" ${disabled ? 'disabled' : ''}>${tileContent}</button>`
+    return `<button type="button" class="rack-slot ${visibleTile ? `tile ${getPointClass(visibleTile.points, visibleTile.letter)}` : 'rack-slot-empty'}${selected ? ' rack-slot-selected' : ''}" data-rack-index="${index}" aria-label="Slot ${index + 1}${visibleTile ? `, ${visibleTile.letter}, ${visibleTile.points} pkt` : ', pusty'}${selected ? ', zaznaczony' : ''}" ${disabled ? 'disabled' : ''}>${tileContent}</button>`
   }).join('')
 }
 
 function renderPreview(analysis: MoveAnalysisResult | null): string {
   if (!analysis) {
-    return '<p class="preview-hint">Wybierz płytkę ze stojaka, a potem dotknij pola planszy.</p>'
+    return '<p class="preview-hint">Wybierz płytkę ze stojaka albo wskaż pole kursorem.</p>'
   }
   if (!analysis.ok) {
     return `<p class="preview-error" role="status">${escapeHtml(analysis.message)}</p>`
@@ -138,19 +183,39 @@ function renderGameOver(): string {
   return `<section class="game-over" role="status"><span class="game-over-kicker">Koniec partii</span><strong>${escapeHtml(message)}</strong></section>`
 }
 
+function isDarkTheme(): boolean {
+  return themePreference === 'dark' ||
+    (themePreference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+}
+
+function applyTheme(): void {
+  if (themePreference === 'system') {
+    document.documentElement.removeAttribute('data-theme')
+  } else {
+    document.documentElement.dataset.theme = themePreference
+  }
+  const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (themeColor) themeColor.content = isDarkTheme() ? '#18211e' : '#f3f5ef'
+}
+
 function render(): void {
   const player = getCurrentPlayer()
   const analysis = gameState.status === 'playing' ? getDraftAnalysis() : null
   const canPlay = analysis?.ok === true
   const isPlaying = gameState.status === 'playing'
+  const darkTheme = isDarkTheme()
 
+  applyTheme()
   appRoot.innerHTML = `
     <header class="topbar">
       <div>
         <p class="eyebrow">Gra słowna · 14 liter</p>
         <h1>Literomania</h1>
       </div>
-      <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
+      <div class="topbar-actions">
+        <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
+        <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
+      </div>
     </header>
 
     <section class="status-panel" aria-label="Stan partii">
@@ -179,14 +244,13 @@ function render(): void {
           </div>
           <span class="turn-badge">${escapeHtml(player.name)} gra</span>
         </div>
-        <div class="board-grid" role="grid" aria-label="Plansza 15 na 15">${renderBoard()}</div>
-        <div class="legend" aria-label="Pola premiowe">
-          <span><i class="legend-chip premium-2L"></i>2L</span>
-          <span><i class="legend-chip premium-3L"></i>3L</span>
-          <span><i class="legend-chip premium-2W"></i>2W</span>
-          <span><i class="legend-chip premium-3W"></i>3W</span>
-          <span><i class="legend-chip premium-start">★</i>Start</span>
+        <div class="board-controls">
+          <button type="button" class="button button-zoom" data-action="zoom" aria-pressed="${boardZoomed}">${boardZoomed ? 'Oddal' : 'Powiększ'}</button>
         </div>
+        <div class="board-viewport${boardZoomed ? ' is-zoomed' : ''}" data-board-viewport>
+          <div class="board-grid" role="grid" aria-label="Plansza 15 na 15">${renderBoard(analysis)}</div>
+        </div>
+        <div class="move-preview" aria-live="polite">${renderPreview(analysis)}</div>
       </section>
 
       <section class="play-panel" aria-label="Stojak i ruch">
@@ -198,7 +262,6 @@ function render(): void {
           <span class="rack-count">${player.rack.filter(Boolean).length} / 14</span>
         </div>
         <div class="rack-grid" aria-label="Stojak gracza ${escapeHtml(player.name)}">${renderRack()}</div>
-        <div class="move-preview" aria-live="polite">${renderPreview(analysis)}</div>
         <div class="action-grid">
           <button type="button" class="button button-primary" data-action="play" ${canPlay ? '' : 'disabled'}>Zagraj</button>
           <button type="button" class="button" data-action="undo" ${isPlaying && draftPlacements.length > 0 ? '' : 'disabled'}>Cofnij</button>
@@ -210,6 +273,32 @@ function render(): void {
   `
 }
 
+function zoomToCell(row: number, col: number): void {
+  boardZoomed = true
+  render()
+  const viewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
+  const cell = appRoot.querySelector<HTMLElement>(
+    `.board-cell[data-cell-row="${row}"][data-cell-col="${col}"]`,
+  )
+  if (!viewport || !cell) return
+
+  const viewportRect = viewport.getBoundingClientRect()
+  const cellRect = cell.getBoundingClientRect()
+  viewport.scrollTo({
+    left: Math.max(
+      0,
+      viewport.scrollLeft + cellRect.left - viewportRect.left + cellRect.width / 2 -
+        viewport.clientWidth / 2,
+    ),
+    top: Math.max(
+      0,
+      viewport.scrollTop + cellRect.top - viewportRect.top + cellRect.height / 2 -
+        viewport.clientHeight / 2,
+    ),
+    behavior: 'smooth',
+  })
+}
+
 function updateCurrentRack(rack: GameState['players'][number]['rack']): void {
   gameState = {
     ...gameState,
@@ -219,16 +308,226 @@ function updateCurrentRack(rack: GameState['players'][number]['rack']): void {
   }
 }
 
+function findNextOpenCell(from: BoardCursor, includeCurrent = false): BoardCursor | null {
+  const rowStep = from.direction === 'down' ? 1 : 0
+  const colStep = from.direction === 'right' ? 1 : 0
+  let row = from.row + (includeCurrent ? 0 : rowStep)
+  let col = from.col + (includeCurrent ? 0 : colStep)
+
+  while (row < 15 && col < 15) {
+    const occupiedByDraft = draftPlacements.some(
+      (placement) => placement.row === row && placement.col === col,
+    )
+    if (gameState.board[row][col].tile === null && !occupiedByDraft) {
+      return { row, col, direction: from.direction }
+    }
+    row += rowStep
+    col += colStep
+  }
+  return null
+}
+
+function placeDraftTile(tileId: string, row: number, col: number): void {
+  if (gameState.board[row][col].tile !== null) return
+  const otherDraft = draftPlacements.find(
+    (placement) => placement.row === row && placement.col === col && placement.tileId !== tileId,
+  )
+  if (otherDraft) return
+
+  const existingIndex = draftPlacements.findIndex((placement) => placement.tileId === tileId)
+  const placement = { row, col, tileId }
+  draftPlacements = existingIndex < 0
+    ? [...draftPlacements, placement]
+    : draftPlacements.map((existing, index) => index === existingIndex ? placement : existing)
+  selectedTileId = null
+}
+
+function moveDraftToRack(tileId: string, rackIndex: number): void {
+  const rack = getCurrentPlayer().rack
+  const sourceIndex = rack.findIndex((tile) => tile?.id === tileId)
+  if (sourceIndex < 0) throw new Error(`Brak płytki ${tileId} na stojaku.`)
+  if (sourceIndex !== rackIndex) {
+    updateCurrentRack(swapRackSlots(rack, sourceIndex, rackIndex))
+  }
+  draftPlacements = draftPlacements.filter((placement) => placement.tileId !== tileId)
+  selectedTileId = null
+}
+
+function updateDropHighlight(target: HTMLElement | null): void {
+  appRoot.querySelector('.drop-target')?.classList.remove('drop-target')
+  if (!target) return
+  const cell = target.closest<HTMLElement>('.board-cell')
+  const slot = target.closest<HTMLElement>('.rack-slot')
+  if (cell?.dataset.cellRow !== undefined && cell.dataset.cellCol !== undefined) {
+    const row = Number(cell.dataset.cellRow)
+    const col = Number(cell.dataset.cellCol)
+    const occupiedByDraft = draftPlacements.some(
+      (placement) => placement.row === row && placement.col === col,
+    )
+    if (gameState.board[row][col].tile === null && !occupiedByDraft) cell.classList.add('drop-target')
+  } else if (slot) {
+    slot.classList.add('drop-target')
+  }
+}
+
+function completeDrop(event: PointerEvent, source: DragSource): void {
+  const target = document.elementFromPoint(event.clientX, event.clientY)
+  const cell = target?.closest<HTMLElement>('.board-cell')
+  const slot = target?.closest<HTMLElement>('.rack-slot')
+
+  if (cell?.dataset.cellRow !== undefined && cell.dataset.cellCol !== undefined) {
+    const row = Number(cell.dataset.cellRow)
+    const col = Number(cell.dataset.cellCol)
+    if (
+      gameState.board[row][col].tile === null &&
+      !draftPlacements.some((placement) => placement.row === row && placement.col === col)
+    ) {
+      placeDraftTile(source.tileId, row, col)
+    }
+  } else if (source.kind === 'draft' && slot?.dataset.rackIndex !== undefined) {
+    moveDraftToRack(source.tileId, Number(slot.dataset.rackIndex))
+  } else if (source.kind === 'rack' && slot?.dataset.rackIndex !== undefined) {
+    const fromIndex = getCurrentPlayer().rack.findIndex((tile) => tile?.id === source.tileId)
+    const toIndex = Number(slot.dataset.rackIndex)
+    if (fromIndex >= 0 && fromIndex !== toIndex) {
+      updateCurrentRack(swapRackSlots(getCurrentPlayer().rack, fromIndex, toIndex))
+      selectedTileId = null
+    }
+  }
+}
+
+function clearPointerInteraction(): void {
+  appRoot.querySelector('.drag-preview')?.remove()
+  appRoot.querySelector('.drop-target')?.classList.remove('drop-target')
+  appRoot.querySelector('.board-viewport')?.classList.remove('is-panning')
+}
+
+appRoot.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0 || gameState.status === 'finished') return
+  const target = event.target instanceof Element ? event.target : null
+  if (!target) return
+
+  const rackSlot = target.closest<HTMLElement>('.rack-slot')
+  const boardCell = target.closest<HTMLElement>('.board-cell')
+  let source: DragSource | null = null
+  let origin: HTMLElement = target as HTMLElement
+
+  if (rackSlot?.dataset.rackIndex !== undefined) {
+    const index = Number(rackSlot.dataset.rackIndex)
+    const tile = getCurrentPlayer().rack[index]
+    if (tile && !draftPlacements.some((placement) => placement.tileId === tile.id)) {
+      source = { kind: 'rack', tileId: tile.id }
+      origin = rackSlot
+    }
+  } else if (boardCell?.dataset.cellRow !== undefined && boardCell.dataset.cellCol !== undefined) {
+    const draft = draftPlacements.find(
+      (placement) =>
+        placement.row === Number(boardCell.dataset.cellRow) &&
+        placement.col === Number(boardCell.dataset.cellCol),
+    )
+    if (draft) {
+      source = { kind: 'draft', tileId: draft.tileId }
+      origin = boardCell
+    }
+  }
+
+  const viewport = target.closest<HTMLElement>('[data-board-viewport]')
+  if (!source && !viewport?.classList.contains('is-zoomed')) return
+
+  pointerInteraction = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    source,
+    origin,
+    dragging: false,
+    scrollLeft: viewport?.scrollLeft ?? 0,
+    scrollTop: viewport?.scrollTop ?? 0,
+  }
+})
+
+appRoot.addEventListener('pointermove', (event) => {
+  const interaction = pointerInteraction
+  if (!interaction || interaction.pointerId !== event.pointerId) return
+  const deltaX = event.clientX - interaction.startX
+  const deltaY = event.clientY - interaction.startY
+  if (!interaction.dragging && Math.hypot(deltaX, deltaY) < 8) return
+
+  if (!interaction.dragging) appRoot.setPointerCapture(event.pointerId)
+  interaction.dragging = true
+  event.preventDefault()
+
+  if (interaction.source) {
+    let preview = appRoot.querySelector<HTMLDivElement>('.drag-preview')
+    if (!preview) {
+      const rack = getCurrentPlayer().rack
+      const tile = rack.find((rackTile) => rackTile?.id === interaction.source?.tileId)
+      if (!tile) return
+      preview = document.createElement('div')
+      preview.className = `drag-preview tile ${getPointClass(tile.points, tile.letter)}`
+      preview.innerHTML = `<span class="tile-letter">${escapeHtml(tile.letter)}</span><span class="tile-points">${tile.points}</span>`
+      appRoot.append(preview)
+    }
+    preview.style.left = `${event.clientX}px`
+    preview.style.top = `${event.clientY - (event.pointerType === 'touch' ? 50 : 0)}px`
+    const target = document.elementFromPoint(event.clientX, event.clientY)
+    updateDropHighlight(target instanceof HTMLElement ? target : null)
+  } else {
+    const viewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
+    if (viewport) {
+      viewport.classList.add('is-panning')
+      viewport.scrollLeft = interaction.scrollLeft - deltaX
+      viewport.scrollTop = interaction.scrollTop - deltaY
+    }
+  }
+})
+
+appRoot.addEventListener('pointerup', (event) => {
+  const interaction = pointerInteraction
+  if (!interaction || interaction.pointerId !== event.pointerId) return
+
+  if (interaction.dragging) {
+    suppressNextClick = true
+    window.setTimeout(() => { suppressNextClick = false }, 0)
+    if (interaction.source) completeDrop(event, interaction.source)
+    clearPointerInteraction()
+    render()
+  }
+  pointerInteraction = null
+})
+
+appRoot.addEventListener('pointercancel', () => {
+  pointerInteraction = null
+  clearPointerInteraction()
+})
+
 appRoot.addEventListener('click', (event) => {
+  if (suppressNextClick) {
+    suppressNextClick = false
+    return
+  }
   if (!(event.target instanceof Element)) return
   const button = event.target.closest('button')
   if (!button || !appRoot.contains(button)) return
 
   const action = button.dataset.action
+  if (action === 'theme-toggle') {
+    themePreference = isDarkTheme() ? 'light' : 'dark'
+    localStorage.setItem('literomania-theme', themePreference)
+    render()
+    return
+  }
+  if (action === 'zoom') {
+    boardZoomed = !boardZoomed
+    render()
+    return
+  }
   if (action === 'new-game') {
     gameState = createInitialGameState(['Gracz 1', 'Gracz 2'])
     draftPlacements = []
     selectedTileId = null
+    boardCursor = null
+    lastBoardTap = null
     render()
     return
   }
@@ -240,6 +539,7 @@ appRoot.addEventListener('click', (event) => {
       gameState = commitMove(gameState, analysis.proposal)
       draftPlacements = []
       selectedTileId = null
+      boardCursor = null
       render()
     }
     return
@@ -260,6 +560,7 @@ appRoot.addEventListener('click', (event) => {
     gameState = passTurn(gameState)
     draftPlacements = []
     selectedTileId = null
+    boardCursor = null
     render()
     return
   }
@@ -268,18 +569,25 @@ appRoot.addEventListener('click', (event) => {
     const rackIndex = Number(button.dataset.rackIndex)
     const rack = getCurrentPlayer().rack
     const tile = rack[rackIndex]
-    if (selectedTileId === null) {
+    if (selectedTileId === null && boardCursor) {
+      if (tile && !draftPlacements.some(({ tileId }) => tileId === tile.id)) {
+        const target = findNextOpenCell(boardCursor, true)
+        if (target) {
+          placeDraftTile(tile.id, target.row, target.col)
+          boardCursor = findNextOpenCell(target)
+        }
+      }
+    } else if (selectedTileId === null) {
       if (tile && !draftPlacements.some(({ tileId }) => tileId === tile.id)) {
         selectedTileId = tile.id
       }
     } else {
       const selectedIndex = rack.findIndex((rackTile) => rackTile?.id === selectedTileId)
-      if (selectedIndex < 0) {
-        selectedTileId = null
-      } else if (selectedIndex === rackIndex) {
+      if (selectedIndex < 0 || selectedIndex === rackIndex) {
         selectedTileId = null
       } else {
         updateCurrentRack(swapRackSlots(rack, selectedIndex, rackIndex))
+        selectedTileId = null
       }
     }
     render()
@@ -289,6 +597,41 @@ appRoot.addEventListener('click', (event) => {
   if (button.dataset.cellRow !== undefined && button.dataset.cellCol !== undefined) {
     const row = Number(button.dataset.cellRow)
     const col = Number(button.dataset.cellCol)
+    const now = Date.now()
+    const hasDraftAtCell = draftPlacements.some(
+      (placement) => placement.row === row && placement.col === col,
+    )
+    if (
+      selectedTileId === null &&
+      !hasDraftAtCell &&
+      lastBoardTap?.row === row &&
+      lastBoardTap.col === col &&
+      now - lastBoardTap.time < 350
+    ) {
+      lastBoardTap = null
+      if (gameState.board[row][col].tile === null) {
+        if (boardCursor?.row === row && boardCursor.col === col) {
+          boardCursor = boardCursor.direction === 'right'
+            ? { row, col, direction: 'down' }
+            : null
+        } else {
+          boardCursor = { row, col, direction: 'right' }
+        }
+      }
+      if (boardZoomed) {
+        boardZoomed = false
+        render()
+      } else {
+        zoomToCell(row, col)
+      }
+      return
+    }
+    if (!hasDraftAtCell && selectedTileId === null) {
+      lastBoardTap = { row, col, time: now }
+    } else {
+      lastBoardTap = null
+    }
+
     const existingDraft = draftPlacements.findIndex(
       (placement) => placement.row === row && placement.col === col,
     )
@@ -299,11 +642,29 @@ appRoot.addEventListener('click', (event) => {
       return
     }
     if (gameState.board[row][col].tile === null && selectedTileId !== null) {
-      draftPlacements = [...draftPlacements, { row, col, tileId: selectedTileId }]
-      selectedTileId = null
+      placeDraftTile(selectedTileId, row, col)
       render()
+      return
     }
+    if (gameState.board[row][col].tile === null && selectedTileId === null) {
+      if (boardCursor?.row === row && boardCursor.col === col) {
+        if (boardCursor.direction === 'right') {
+          boardCursor = { row, col, direction: 'down' }
+        } else {
+          boardCursor = null
+        }
+      } else {
+        boardCursor = { row, col, direction: 'right' }
+      }
+      render()
+      return
+    }
+
   }
 })
+
+if (themePreference === 'system') {
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render)
+}
 
 render()
