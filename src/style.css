@@ -83,26 +83,40 @@ button:focus-visible {
   height: 100dvh;
   min-height: 0;
   flex-direction: column;
-  gap: 5px;
+  gap: 12px;
   margin: 0 auto;
-  padding: 5px 5px max(5px, env(safe-area-inset-bottom));
+  padding: 6px 6px max(6px, env(safe-area-inset-bottom));
   overflow: hidden;
 }
 
 .topbar {
-  display: grid;
-  min-height: 38px;
+  display: flex;
   flex: 0 0 auto;
-  grid-template-columns: minmax(40px, 1fr) auto minmax(40px, 1fr);
+  flex-direction: column;
+  gap: 10px;
+}
+
+.toolbar-row {
+  display: flex;
+  min-width: 0;
   align-items: center;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.score-row {
+  display: flex;
+  min-height: 22px;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 3px;
 }
 
 .player-score {
   display: flex;
   min-width: 0;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 4px;
   white-space: nowrap;
 }
@@ -120,12 +134,12 @@ button:focus-visible {
 }
 
 .player-name {
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
 }
 
 .player-score strong {
-  font-size: 19px;
+  font-size: 18px;
   line-height: 1;
 }
 
@@ -133,8 +147,8 @@ button:focus-visible {
   display: flex;
   min-width: 0;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
+  justify-content: flex-end;
+  gap: 5px;
 }
 
 .button {
@@ -163,46 +177,63 @@ button:focus-visible {
   opacity: 0.42;
 }
 
-.bag-count {
-  min-width: 17px;
+.button-menu {
+  width: 34px;
+  min-width: 34px;
+  padding: 0;
+  font-size: 17px;
+}
+
+.button-hint {
+  width: 90px;
+  min-width: 90px;
+  padding-inline: 4px;
+}
+
+.bag-info {
+  flex: 0 0 auto;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
-  font-weight: 750;
-  text-align: center;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .button-zoom {
-  min-width: 39px;
+  width: 50px;
+  min-width: 50px;
 }
 
 .button-theme {
-  width: 31px;
+  width: 34px;
+  min-width: 34px;
   padding: 0;
   font-size: 17px;
 }
 
 .button-new {
-  padding-inline: 7px;
+  width: 74px;
+  min-width: 74px;
+  padding-inline: 4px;
 }
 
 main {
   display: flex;
   min-height: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   flex-direction: column;
-  gap: 5px;
+  gap: 12px;
 }
 
 .board-section {
   display: grid;
   min-height: 0;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   place-items: center;
 }
 
 .board-viewport {
-  width: min(100%, 440px, calc(100dvh - 205px));
+  width: min(100%, 440px, calc(100dvh - 245px));
   max-height: 100%;
   aspect-ratio: 1;
   overflow: auto;
@@ -282,6 +313,14 @@ main {
 .premium-start {
   background: var(--premium-start);
   color: #f0f7ef;
+}
+
+:root[data-theme="light"] .board-cell:not(.tile) {
+  color: #161d24;
+}
+
+:root[data-theme="light"] .board-cell:not(.tile):not([class*="premium-"]) {
+  background: #e9eef3;
 }
 
 .square-label {
@@ -396,16 +435,27 @@ main {
   z-index: 4;
 }
 
+.move-info {
+  display: flex;
+  min-width: 0;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 3px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
 .move-preview {
   display: flex;
   min-width: 0;
-  min-height: 25px;
-  max-height: 25px;
-  flex: 0 0 25px;
+  min-height: 34px;
+  flex: 1 1 auto;
   align-items: center;
   overflow: hidden;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.2;
 }
 
@@ -417,6 +467,12 @@ main {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.preview-valid p {
+  flex: 0 0 auto;
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .preview-error {
@@ -461,7 +517,8 @@ main {
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
   grid-template-rows: repeat(2, auto);
-  gap: 4px;
+  column-gap: 6px;
+  row-gap: 9px;
 }
 
 .rack-slot {
@@ -581,28 +638,45 @@ main {
 
 @media (max-width: 360px) {
   #app {
-    gap: 4px;
+    gap: 12px;
     padding-inline: 4px;
   }
 
   .topbar {
-    gap: 2px;
+    gap: 10px;
   }
 
   .topbar-actions {
-    gap: 2px;
+    gap: 3px;
   }
 
   .player-name {
-    font-size: 8px;
+    font-size: 9px;
   }
 
   .button {
-    padding-inline: 6px;
-    font-size: 10px;
+    padding-inline: 5px;
+    font-size: 9px;
   }
 
-  .rack-grid {
-    gap: 3px;
+  .button-menu {
+    min-width: 32px;
+    width: 32px;
+  }
+
+  .button-hint {
+    padding-inline: 3px;
+  }
+
+  .toolbar-row {
+    gap: 4px;
+  }
+
+  .move-info {
+    gap: 5px;
+  }
+
+  .bag-info {
+    font-size: 10px;
   }
 }

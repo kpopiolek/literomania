@@ -211,7 +211,7 @@ function applyTheme(): void {
   if (themeColor) themeColor.content = isDarkTheme() ? '#0d1520' : '#f4f6f8'
 }
 
-function render(): void {
+function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   const previousViewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
   const previousScroll = previousViewport
     ? { left: previousViewport.scrollLeft, top: previousViewport.scrollTop }
@@ -225,19 +225,24 @@ function render(): void {
   applyTheme()
   appRoot.innerHTML = `
     <header class="topbar">
-      <div class="player-score player-one${isPlaying && gameState.currentPlayerIndex === 0 ? ' player-active' : ''}">
-        <span class="player-name">Gracz 1</span>
-        <strong>${gameState.players[0].score}</strong>
+      <div class="toolbar-row">
+        <button type="button" class="button button-menu" disabled aria-label="Menu — wkrótce" title="Wkrótce">☰</button>
+        <div class="topbar-actions">
+          <button type="button" class="button button-zoom" data-action="zoom" aria-label="${boardScale > 1 ? 'Oddal planszę' : 'Przybliż planszę'}" aria-pressed="${boardScale > 1}">${boardScale > 1 ? '1×' : 'Zoom'}</button>
+          <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
+          <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
+          <button type="button" class="button button-hint" disabled aria-label="Podpowiedź — wkrótce">💡 Podpowiedź</button>
+        </div>
       </div>
-      <div class="topbar-actions">
-        <span class="bag-count" aria-label="Płytek w woreczku">${gameState.bag.length}</span>
-        <button type="button" class="button button-zoom" data-action="zoom" aria-label="${boardScale > 1 ? 'Oddal planszę' : 'Przybliż planszę'}" aria-pressed="${boardScale > 1}">${boardScale > 1 ? '1×' : 'Zoom'}</button>
-        <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
-        <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
-      </div>
-      <div class="player-score player-two${isPlaying && gameState.currentPlayerIndex === 1 ? ' player-active' : ''}">
-        <span class="player-name">Gracz 2</span>
-        <strong>${gameState.players[1].score}</strong>
+      <div class="score-row">
+        <div class="player-score player-one${isPlaying && gameState.currentPlayerIndex === 0 ? ' player-active' : ''}">
+          <span class="player-name">Gracz 1</span>
+          <strong>${gameState.players[0].score}</strong>
+        </div>
+        <div class="player-score player-two${isPlaying && gameState.currentPlayerIndex === 1 ? ' player-active' : ''}">
+          <span class="player-name">Gracz 2</span>
+          <strong>${gameState.players[1].score}</strong>
+        </div>
       </div>
     </header>
 
@@ -250,16 +255,19 @@ function render(): void {
         </div>
       </section>
 
-      <div class="move-preview" aria-live="polite">${renderPreview(analysis)}</div>
+      <div class="move-info">
+        <div class="move-preview" aria-live="polite">${renderPreview(analysis)}</div>
+        <span class="bag-info" aria-label="Płytek w woreczku">Woreczek: ${gameState.bag.length}</span>
+      </div>
 
       <section class="play-panel" aria-label="Stojak i ruch">
         <div class="rack-grid" aria-label="Stojak gracza ${escapeHtml(player.name)}">${renderRack()}</div>
       </section>
       <footer class="action-grid">
-        <button type="button" class="button button-primary" data-action="play" ${canPlay ? '' : 'disabled'}>Zagraj</button>
-        <button type="button" class="button" data-action="undo" ${isPlaying && draftPlacements.length > 0 ? '' : 'disabled'}>Cofnij</button>
-        <button type="button" class="button" data-action="shuffle" ${isPlaying ? '' : 'disabled'}>Tasuj</button>
         <button type="button" class="button button-pass" data-action="pass" ${isPlaying ? '' : 'disabled'}>Pas</button>
+        <button type="button" class="button" data-action="shuffle" ${isPlaying ? '' : 'disabled'}>Tasuj</button>
+        <button type="button" class="button" data-action="undo" ${isPlaying && draftPlacements.length > 0 ? '' : 'disabled'}>Cofnij</button>
+        <button type="button" class="button button-primary" data-action="play" ${canPlay ? '' : 'disabled'}>Zagraj</button>
       </footer>
     </main>
   `
@@ -270,6 +278,43 @@ function render(): void {
       viewport.scrollTop = previousScroll.top
     }
   }
+  if (autoPanTarget && boardScale > 1) {
+    panBoardToCellIfNeeded(autoPanTarget.row, autoPanTarget.col)
+  }
+}
+
+function panBoardToCellIfNeeded(row: number, col: number): void {
+  const viewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
+  const cell = appRoot.querySelector<HTMLElement>(
+    `.board-cell[data-cell-row="${row}"][data-cell-col="${col}"]`,
+  )
+  if (!viewport || !cell) return
+
+  const viewportRect = viewport.getBoundingClientRect()
+  const cellRect = cell.getBoundingClientRect()
+  const leftEdge = viewportRect.left + viewport.clientLeft
+  const topEdge = viewportRect.top + viewport.clientTop
+  const marginX = Math.min(cellRect.width * 1.5, viewport.clientWidth * 0.2)
+  const marginY = Math.min(cellRect.height * 1.5, viewport.clientHeight * 0.2)
+  const needsHorizontalPan =
+    cellRect.left < leftEdge + marginX ||
+    cellRect.right > leftEdge + viewport.clientWidth - marginX
+  const needsVerticalPan =
+    cellRect.top < topEdge + marginY ||
+    cellRect.bottom > topEdge + viewport.clientHeight - marginY
+  if (!needsHorizontalPan && !needsVerticalPan) return
+
+  const left = needsHorizontalPan
+    ? viewport.scrollLeft + cellRect.left - leftEdge + cellRect.width / 2 - viewport.clientWidth / 2
+    : viewport.scrollLeft
+  const top = needsVerticalPan
+    ? viewport.scrollTop + cellRect.top - topEdge + cellRect.height / 2 - viewport.clientHeight / 2
+    : viewport.scrollTop
+  viewport.scrollTo({
+    left: Math.max(0, Math.min(left, viewport.scrollWidth - viewport.clientWidth)),
+    top: Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight)),
+    behavior: 'smooth',
+  })
 }
 
 function zoomToCell(row: number, col: number): void {
@@ -621,12 +666,14 @@ appRoot.addEventListener('click', (event) => {
     const rackIndex = Number(button.dataset.rackIndex)
     const rack = getCurrentPlayer().rack
     const tile = rack[rackIndex]
+    let autoPanTarget: Pick<BoardCursor, 'row' | 'col'> | undefined
     if (selectedTileId === null && boardCursor) {
       if (tile && !draftPlacements.some(({ tileId }) => tileId === tile.id)) {
         const target = findNextOpenCell(boardCursor, true)
         if (target) {
           placeDraftTile(tile.id, target.row, target.col)
           boardCursor = findNextOpenCell(target)
+          autoPanTarget = boardCursor ?? target
         }
       }
     } else if (selectedTileId === null) {
@@ -642,7 +689,7 @@ appRoot.addEventListener('click', (event) => {
         selectedTileId = null
       }
     }
-    render()
+    render(autoPanTarget)
     return
   }
 
@@ -663,7 +710,7 @@ appRoot.addEventListener('click', (event) => {
       if (boardScale === 1) {
         zoomToCell(row, col)
       } else {
-        render()
+        render({ row, col })
       }
       return
     }
@@ -680,7 +727,7 @@ appRoot.addEventListener('click', (event) => {
       if (boardScale === 1) {
         zoomToCell(row, col)
       } else {
-        render()
+        render(boardCursor ?? undefined)
       }
       return
     }
