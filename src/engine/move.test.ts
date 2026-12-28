@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createEmptyRack } from './config.ts'
 import { analyzeMove, commitMove, passTurn } from './move.ts'
 import { createInitialGameState } from './setup.ts'
+import { createModeAwareDictionary, parseDictionary } from './dictionary.ts'
 import type { GameState, Tile } from './types.ts'
 
 function makeTile(id: string, letter: string, points = 1): Tile {
@@ -100,6 +101,33 @@ describe('move analysis', () => {
       code: 'UNKNOWN_WORD',
       invalidWords: ['AB'],
     })
+  })
+
+  it('accepts common and extended words according to the selected dictionary mode', () => {
+    const state = makeState([makeTile('a', 'A'), makeTile('b', 'B')])
+    const dictionary = createModeAwareDictionary(
+      parseDictionary('AB'),
+      parseDictionary('CD'),
+    )
+
+    expect(analyzeMove(state, [
+      { row: 7, col: 6, rackIndex: 0 },
+      { row: 7, col: 7, rackIndex: 1 },
+    ], { dictionary, mode: 'casual' })).toMatchObject({ ok: true })
+
+    const extendedState = makeState([makeTile('c', 'C'), makeTile('d', 'D')])
+    expect(analyzeMove(extendedState, [
+      { row: 7, col: 6, rackIndex: 0 },
+      { row: 7, col: 7, rackIndex: 1 },
+    ], { dictionary, mode: 'casual' })).toMatchObject({
+      ok: false,
+      code: 'UNKNOWN_WORD',
+      invalidWords: ['CD'],
+    })
+    expect(analyzeMove(extendedState, [
+      { row: 7, col: 6, rackIndex: 0 },
+      { row: 7, col: 7, rackIndex: 1 },
+    ], { dictionary, mode: 'full' })).toMatchObject({ ok: true })
   })
 
   it('rejects a first word that misses the center or contains only one letter', () => {

@@ -1,5 +1,10 @@
 import './style.css'
-import { parseDictionary, type WordDictionary } from './engine/dictionary.ts'
+import {
+  createModeAwareDictionary,
+  parseDictionary,
+  type DictionaryMode,
+  type ModeAwareDictionary,
+} from './engine/dictionary.ts'
 import { analyzeMove, commitMove, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
@@ -60,7 +65,12 @@ let pointerInteraction: PointerInteraction | null = null
 let pinchInteraction: PinchInteraction | null = null
 const boardPointers = new Map<number, BoardPointer>()
 let suppressNextClick = false
-let dictionary: WordDictionary | null = null
+let commonDictionary: Set<string> | null = null
+let extendedDictionary: Set<string> | null = null
+let dictionary: ModeAwareDictionary | null = null
+const storedDictionaryMode = localStorage.getItem('literomania-dictionary-mode')
+let dictionaryMode: DictionaryMode =
+  storedDictionaryMode === 'full' ? 'full' : 'casual'
 let dictionaryStatus = 'Słownik ładuje się'
 
 const storedTheme = localStorage.getItem('literomania-theme')
@@ -99,7 +109,7 @@ function getDraftAnalysis(): MoveAnalysisResult | null {
   return analyzeMove(
     gameState,
     placements,
-    dictionary ? { dictionary } : undefined,
+    dictionary ? { dictionary, mode: dictionaryMode } : undefined,
   )
 }
 
@@ -233,7 +243,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   appRoot.innerHTML = `
     <header class="topbar">
       <div class="toolbar-row">
-        <button type="button" class="button button-menu" disabled aria-label="Menu — wkrótce" title="Wkrótce">☰</button>
+        <button type="button" class="button button-menu" data-action="dictionary-toggle" aria-label="Tryb słownika: ${dictionaryMode === 'casual' ? 'Towarzyski' : 'Pełny'}" title="Przełącz tryb słownika">${dictionaryMode === 'casual' ? 'Towarzyski' : 'Pełny'}</button>
         <div class="topbar-actions">
           <button type="button" class="button button-zoom" data-action="zoom" aria-label="${boardScale > 1 ? 'Oddal planszę' : 'Przybliż planszę'}" aria-pressed="${boardScale > 1}">${boardScale > 1 ? '1×' : 'Zoom'}</button>
           <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
@@ -291,9 +301,15 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   }
 }
 
-async function loadDictionary(): Promise<void> {
+function rebuildDictionary(): void {
+  dictionary = commonDictionary
+    ? createModeAwareDictionary(commonDictionary, extendedDictionary)
+    : null
+}
+
+async function loadCommonDictionary(): Promise<void> {
   try {
-    const response = await fetch('/dictionary.txt')
+    const response = await fetch('/dictionary-common.txt')
     if (!response.ok) {
       throw new Error(`Odpowiedź HTTP ${response.status}`)
     }
@@ -301,12 +317,47 @@ async function loadDictionary(): Promise<void> {
     if (parsed.size === 0) {
       throw new Error('Plik słownika nie zawiera żadnych haseł.')
     }
-    dictionary = parsed
-    dictionaryStatus = 'Słownik aktywny'
+    commonDictionary = parsed
+    rebuildDictionary()
+    if (dictionaryMode === 'full') {
+      dictionaryStatus = 'Ładowanie pełnego słownika'
+      render()
+      void loadExtendedDictionary()
+      return
+    }
+    dictionaryStatus = 'Słownik Towarzyski aktywny'
   } catch (error) {
-    dictionary = null
+    commonDictionary = null
+    rebuildDictionary()
     dictionaryStatus = 'Walidacja wyłączona'
-    console.error('Nie udało się załadować /dictionary.txt.', error)
+    console.error('Nie udało się załadować /dictionary-common.txt.', error)
+  }
+  render()
+}
+
+async function loadExtendedDictionary(): Promise<void> {
+  if (extendedDictionary) return
+
+  dictionaryStatus = 'Ładowanie pełnego słownika'
+  render()
+  try {
+    const response = await fetch('/dictionary-extended.txt')
+    if (!response.ok) {
+      throw new Error(`Odpowiedź HTTP ${response.status}`)
+    }
+    const parsed = parseDictionary(await response.text())
+    if (parsed.size === 0) {
+      throw new Error('Plik słownika rozszerzonego nie zawiera żadnych haseł.')
+    }
+    extendedDictionary = parsed
+    rebuildDictionary()
+    dictionaryStatus = 'Tryb Pełny aktywny'
+  } catch (error) {
+    rebuildDictionary()
+    dictionaryStatus = commonDictionary
+      ? 'Tryb Pełny: używany wspólny słownik'
+      : 'Walidacja wyłączona'
+    console.error('Nie udało się załadować /dictionary-extended.txt.', error)
   }
   render()
 }
@@ -348,7 +399,6 @@ function panBoardToCellIfNeeded(row: number, col: number): void {
 function zoomToCell(row: number, col: number): void {
   boardScale = 2.5
   render()
-  void loadDictionary()
   const viewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
   const cell = appRoot.querySelector<HTMLElement>(
     `.board-cell[data-cell-row="${row}"][data-cell-col="${col}"]`,
@@ -637,6 +687,20 @@ appRoot.addEventListener('click', (event) => {
   if (!button || !appRoot.contains(button)) return
 
   const action = button.dataset.action
+  if (action === 'dictionary-toggle') {
+    dictionaryMode = dictionaryMode === 'casual' ? 'full' : 'casual'
+    localStorage.setItem('literomania-dictionary-mode', dictionaryMode)
+    if (dictionaryMode === 'full') {
+      void loadExtendedDictionary()
+    } else {
+      rebuildDictionary()
+      dictionaryStatus = commonDictionary
+        ? 'Słownik Towarzyski aktywny'
+        : 'Walidacja wyłączona'
+      render()
+    }
+    return
+  }
   if (action === 'theme-toggle') {
     themePreference = isDarkTheme() ? 'light' : 'dark'
     localStorage.setItem('literomania-theme', themePreference)
@@ -765,3 +829,4 @@ appRoot.addEventListener('click', (event) => {
 })
 
 render()
+void loadCommonDictionary()

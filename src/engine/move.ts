@@ -1,5 +1,5 @@
 import { BOARD_SIZE, START_POSITION } from './config.ts'
-import type { WordDictionary } from './dictionary.ts'
+import type { DictionaryMode, ModeAwareDictionary, WordDictionary } from './dictionary.ts'
 import { refillRack } from './rack.ts'
 import type {
   Board,
@@ -123,7 +123,7 @@ function scoreWord(
 export function analyzeMove(
   state: GameState,
   placements: TilePlacement[],
-  options?: { dictionary?: WordDictionary },
+  options?: { dictionary?: WordDictionary; mode?: DictionaryMode },
 ): MoveAnalysisResult {
   if (placements.length === 0) {
     return failure('EMPTY_MOVE', 'Połóż co najmniej jedną płytkę.')
@@ -239,10 +239,15 @@ export function analyzeMove(
   }
 
   if (options?.dictionary) {
+    const modeAwareDictionary = options.dictionary as Partial<ModeAwareDictionary>
     const invalidWords = words
       .map(({ word }) => word)
       .map((word) => word.toLocaleUpperCase('pl-PL'))
-      .filter((word) => !options.dictionary?.has(word))
+      .filter((word) =>
+        modeAwareDictionary.hasInMode
+          ? !modeAwareDictionary.hasInMode(word, options.mode ?? 'casual')
+          : !options.dictionary?.has(word),
+      )
     if (invalidWords.length > 0) {
       return failure(
         'UNKNOWN_WORD',

@@ -178,10 +178,10 @@ button:focus-visible {
 }
 
 .button-menu {
-  width: 34px;
-  min-width: 34px;
-  padding: 0;
-  font-size: 17px;
+  width: 86px;
+  min-width: 86px;
+  padding-inline: 6px;
+  font-size: 11px;
 }
 
 .button-hint {
@@ -670,8 +670,8 @@ main {
   }
 
   .button-menu {
-    min-width: 32px;
-    width: 32px;
+    min-width: 82px;
+    width: 82px;
   }
 
   .button-hint {
