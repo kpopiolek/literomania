@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createEmptyRack } from './config.ts'
-import { analyzeMove, commitMove } from './move.ts'
+import { analyzeMove, commitMove, passTurn } from './move.ts'
 import { createInitialGameState } from './setup.ts'
 import type { GameState, Tile } from './types.ts'
 
@@ -139,6 +139,7 @@ describe('move analysis', () => {
   it('commits placements and score without mutating the previous state', () => {
     const state = makeState([makeTile('a', 'A'), makeTile('b', 'B')])
     state.bag = [makeTile('c', 'C')]
+    state.consecutivePasses = 2
     const result = analyzeMove(state, [
       { row: 7, col: 6, rackIndex: 0 },
       { row: 7, col: 7, rackIndex: 1 },
@@ -157,5 +158,74 @@ describe('move analysis', () => {
     expect(nextState.bag).toEqual([])
     expect(nextState.currentPlayerIndex).toBe(1)
     expect(nextState.turn).toBe(state.turn + 1)
+    expect(nextState.consecutivePasses).toBe(0)
+    expect(nextState.history).toEqual([{
+      kind: 'move',
+      turn: state.turn,
+      playerId: state.players[0].id,
+      words: result.proposal.words,
+      totalScore: result.proposal.totalScore,
+    }])
+  })
+
+  it('finishes after the last tile is played with an empty bag and assigns the highest scorer', () => {
+    const state = makeState([makeTile('a', 'A')])
+    state.players[0].score = 4
+    state.players[1].score = 1
+    placeExistingTile(state, 7, 7, makeTile('old', 'B'))
+    const result = analyzeMove(state, [{ row: 7, col: 8, rackIndex: 0 }])
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const nextState = commitMove(state, result.proposal)
+
+    expect(nextState.status).toBe('finished')
+    expect(nextState.players[0].rack.every((tile) => tile === null)).toBe(true)
+    expect(nextState.bag).toEqual([])
+    expect(nextState.winnerIds).toEqual([state.players[0].id])
+    expect(nextState.history[0]).toMatchObject({
+      kind: 'move',
+      playerId: state.players[0].id,
+    })
+  })
+
+  it('finishes after two full rounds of passes, records each pass, and supports a tie', () => {
+    const state = createInitialGameState(['Ala', 'Ola'], () => 0)
+    state.players[0].score = 5
+    state.players[1].score = 5
+    const previousState = structuredClone(state)
+
+    let nextState = state
+    for (let index = 0; index < 4; index += 1) {
+      nextState = passTurn(nextState)
+    }
+
+    expect(state).toEqual(previousState)
+    expect(nextState.status).toBe('finished')
+    expect(nextState.consecutivePasses).toBe(4)
+    expect(nextState.currentPlayerIndex).toBe(0)
+    expect(nextState.turn).toBe(state.turn + 4)
+    expect(nextState.history).toEqual([
+      { kind: 'pass', turn: 1, playerId: state.players[0].id },
+      { kind: 'pass', turn: 2, playerId: state.players[1].id },
+      { kind: 'pass', turn: 3, playerId: state.players[0].id },
+      { kind: 'pass', turn: 4, playerId: state.players[1].id },
+    ])
+    expect(nextState.winnerIds).toEqual(state.players.map((player) => player.id))
+  })
+
+  it('leaves a finished game unchanged for pass and move commits', () => {
+    const state = makeState([makeTile('a', 'A'), makeTile('b', 'B')])
+    const result = analyzeMove(state, [
+      { row: 7, col: 6, rackIndex: 0 },
+      { row: 7, col: 7, rackIndex: 1 },
+    ])
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const finishedState = { ...state, status: 'finished' as const }
+
+    expect(passTurn(finishedState)).toBe(finishedState)
+    expect(commitMove(finishedState, result.proposal)).toBe(finishedState)
   })
 })

@@ -4,9 +4,11 @@ import type {
   Board,
   Coordinate,
   GameState,
+  HistoryEntry,
   MoveAnalysisResult,
   MoveErrorCode,
   MoveProposal,
+  Player,
   ScoredWord,
   Tile,
   TilePlacement,
@@ -233,9 +235,19 @@ export function analyzeMove(
   return { ok: true, proposal }
 }
 
+function getWinnerIds(players: Player[]): string[] {
+  const highestScore = Math.max(...players.map((player) => player.score))
+  return players
+    .filter((player) => player.score === highestScore)
+    .map((player) => player.id)
+}
+
 export function commitMove(state: GameState, proposal: MoveProposal): GameState {
+  if (state.status === 'finished') return state
+
+  const currentPlayer = state.players[state.currentPlayerIndex]
   const board = state.board.map((row) => row.map((square) => ({ ...square })))
-  const rack = [...state.players[state.currentPlayerIndex].rack] as typeof state.players[number]['rack']
+  const rack = [...currentPlayer.rack] as typeof currentPlayer.rack
 
   for (const placement of proposal.placements) {
     board[placement.row][placement.col] = {
@@ -251,6 +263,19 @@ export function commitMove(state: GameState, proposal: MoveProposal): GameState 
       ? { ...player, rack: refilledRack, score: player.score + proposal.totalScore }
       : player,
   )
+  const shouldFinish =
+    remainingBag.length === 0 &&
+    refilledRack.every((tile) => tile === null)
+  const historyEntry: HistoryEntry = {
+    kind: 'move',
+    turn: state.turn,
+    playerId: currentPlayer.id,
+    words: proposal.words.map((word) => ({
+      ...word,
+      cells: word.cells.map((cell) => ({ ...cell })),
+    })),
+    totalScore: proposal.totalScore,
+  }
 
   return {
     ...state,
@@ -259,5 +284,32 @@ export function commitMove(state: GameState, proposal: MoveProposal): GameState 
     players,
     currentPlayerIndex: (state.currentPlayerIndex + 1) % state.players.length,
     turn: state.turn + 1,
+    status: shouldFinish ? 'finished' : 'playing',
+    consecutivePasses: 0,
+    history: [...state.history, historyEntry],
+    winnerIds: shouldFinish ? getWinnerIds(players) : [],
+  }
+}
+
+export function passTurn(state: GameState): GameState {
+  if (state.status === 'finished') return state
+
+  const currentPlayer = state.players[state.currentPlayerIndex]
+  const consecutivePasses = state.consecutivePasses + 1
+  const shouldFinish = consecutivePasses >= state.players.length * 2
+  const historyEntry: HistoryEntry = {
+    kind: 'pass',
+    turn: state.turn,
+    playerId: currentPlayer.id,
+  }
+
+  return {
+    ...state,
+    currentPlayerIndex: (state.currentPlayerIndex + 1) % state.players.length,
+    turn: state.turn + 1,
+    status: shouldFinish ? 'finished' : 'playing',
+    consecutivePasses,
+    history: [...state.history, historyEntry],
+    winnerIds: shouldFinish ? getWinnerIds(state.players) : [],
   }
 }

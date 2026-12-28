@@ -11,6 +11,10 @@ describe('initial game setup', () => {
     expect(state.players.map((player) => player.score)).toEqual([0, 0])
     expect(state.currentPlayerIndex).toBe(0)
     expect(state.turn).toBe(1)
+    expect(state.status).toBe('playing')
+    expect(state.consecutivePasses).toBe(0)
+    expect(state.history).toEqual([])
+    expect(state.winnerIds).toEqual([])
   })
 
   it('produces unique tile IDs across player racks and the remaining bag', () => {

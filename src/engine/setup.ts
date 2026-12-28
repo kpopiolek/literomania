@@ -26,5 +26,9 @@ export function createInitialGameState(
     players,
     currentPlayerIndex: 0,
     turn: 1,
+    status: 'playing',
+    consecutivePasses: 0,
+    history: [],
+    winnerIds: [],
   }
 }

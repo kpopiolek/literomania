@@ -22,6 +22,22 @@ export interface ScoredWord {
   cells: Coordinate[]
 }
 
+export type GameStatus = 'playing' | 'finished'
+
+export type HistoryEntry =
+  | {
+      kind: 'move'
+      turn: number
+      playerId: string
+      words: ScoredWord[]
+      totalScore: number
+    }
+  | {
+      kind: 'pass'
+      turn: number
+      playerId: string
+    }
+
 export interface MoveProposal {
   placements: Array<TilePlacement & { tile: Tile }>
   words: ScoredWord[]
@@ -85,4 +101,8 @@ export interface GameState {
   players: Player[]
   currentPlayerIndex: number
   turn: number
+  status: GameStatus
+  consecutivePasses: number
+  history: HistoryEntry[]
+  winnerIds: string[]
 }
