@@ -16,7 +16,7 @@ interface BoardCursor {
   direction: 'right' | 'down'
 }
 
-type ThemePreference = 'light' | 'dark' | 'system'
+type ThemePreference = 'light' | 'dark'
 
 type DragSource =
   | { kind: 'rack'; tileId: string }
@@ -33,6 +33,19 @@ interface PointerInteraction {
   scrollTop: number
 }
 
+interface BoardPointer {
+  x: number
+  y: number
+}
+
+interface PinchInteraction {
+  pointerIds: [number, number]
+  startDistance: number
+  startScale: number
+  anchorX: number
+  anchorY: number
+}
+
 const app = document.querySelector<HTMLDivElement>('#app')
 if (!app) throw new Error('Missing app root')
 const appRoot = app
@@ -41,14 +54,15 @@ let gameState = createInitialGameState(['Gracz 1', 'Gracz 2'])
 let draftPlacements: DraftPlacement[] = []
 let selectedTileId: string | null = null
 let boardCursor: BoardCursor | null = null
-let boardZoomed = false
+let boardScale = 1
 let pointerInteraction: PointerInteraction | null = null
+let pinchInteraction: PinchInteraction | null = null
+const boardPointers = new Map<number, BoardPointer>()
 let suppressNextClick = false
-let lastBoardTap: { row: number; col: number; time: number } | null = null
 
 const storedTheme = localStorage.getItem('literomania-theme')
 let themePreference: ThemePreference =
-  storedTheme === 'light' || storedTheme === 'dark' ? storedTheme : 'system'
+  storedTheme === 'light' ? 'light' : 'dark'
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
@@ -118,7 +132,7 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
         ? `<span class="tile-letter">${escapeHtml(tile.letter)}</span><span class="tile-points">${tile.points}</span>`
         : `<span class="square-label">${isStart ? '★' : square.bonus ?? ''}</span>`
       const cursor = cursorClass
-        ? `<span class="cursor-marker" aria-hidden="true">${boardCursor?.direction === 'right' ? '→' : '↓'}</span>`
+        ? `<span class="cursor-marker" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="${boardCursor?.direction === 'right' ? 'M4 12h15m-6-6 6 6-6 6' : 'M12 4v15m-6-6 6 6 6-6'}" /></svg></span>`
         : ''
       const scoreBadge = lastDraft?.row === row && lastDraft.col === col && analysis?.ok
         ? `<span class="draft-score-badge" aria-label="Suma ruchu +${analysis.proposal.totalScore}">+${analysis.proposal.totalScore}</span>`
@@ -140,7 +154,11 @@ function renderRack(): string {
   const player = getCurrentPlayer()
   const draftedTileIds = new Set(draftPlacements.map(({ tileId }) => tileId))
 
-  return player.rack.map((tile, index) => {
+  return Array.from({ length: 16 }, (_, index) => {
+    if (index >= player.rack.length) {
+      return '<span class="rack-slot rack-slot-empty rack-slot-spacer" aria-hidden="true"></span>'
+    }
+    const tile = player.rack[index] ?? null
     const visibleTile = tile && !draftedTileIds.has(tile.id) ? tile : null
     const selected = visibleTile?.id === selectedTileId
     const disabled = gameState.status === 'finished' ||
@@ -184,21 +202,20 @@ function renderGameOver(): string {
 }
 
 function isDarkTheme(): boolean {
-  return themePreference === 'dark' ||
-    (themePreference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  return themePreference === 'dark'
 }
 
 function applyTheme(): void {
-  if (themePreference === 'system') {
-    document.documentElement.removeAttribute('data-theme')
-  } else {
-    document.documentElement.dataset.theme = themePreference
-  }
+  document.documentElement.dataset.theme = themePreference
   const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
-  if (themeColor) themeColor.content = isDarkTheme() ? '#18211e' : '#f3f5ef'
+  if (themeColor) themeColor.content = isDarkTheme() ? '#0d1520' : '#f4f6f8'
 }
 
 function render(): void {
+  const previousViewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
+  const previousScroll = previousViewport
+    ? { left: previousViewport.scrollLeft, top: previousViewport.scrollTop }
+    : null
   const player = getCurrentPlayer()
   const analysis = gameState.status === 'playing' ? getDraftAnalysis() : null
   const canPlay = analysis?.ok === true
@@ -208,73 +225,55 @@ function render(): void {
   applyTheme()
   appRoot.innerHTML = `
     <header class="topbar">
-      <div>
-        <p class="eyebrow">Gra słowna · 14 liter</p>
-        <h1>Literomania</h1>
+      <div class="player-score player-one${isPlaying && gameState.currentPlayerIndex === 0 ? ' player-active' : ''}">
+        <span class="player-name">Gracz 1</span>
+        <strong>${gameState.players[0].score}</strong>
       </div>
       <div class="topbar-actions">
+        <span class="bag-count" aria-label="Płytek w woreczku">${gameState.bag.length}</span>
+        <button type="button" class="button button-zoom" data-action="zoom" aria-label="${boardScale > 1 ? 'Oddal planszę' : 'Przybliż planszę'}" aria-pressed="${boardScale > 1}">${boardScale > 1 ? '1×' : 'Zoom'}</button>
         <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
         <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
       </div>
-    </header>
-
-    <section class="status-panel" aria-label="Stan partii">
-      <div class="player-score ${isPlaying && gameState.currentPlayerIndex === 0 ? 'player-active' : ''}">
-        <span class="player-name">${escapeHtml(gameState.players[0].name)}</span>
-        <strong>${gameState.players[0].score}</strong>
-      </div>
-      <div class="game-facts">
-        <span>Woreczek <strong>${gameState.bag.length}</strong></span>
-        <span>Tura <strong>${gameState.turn}</strong></span>
-      </div>
-      <div class="player-score ${isPlaying && gameState.currentPlayerIndex === 1 ? 'player-active' : ''}">
-        <span class="player-name">${escapeHtml(gameState.players[1].name)}</span>
+      <div class="player-score player-two${isPlaying && gameState.currentPlayerIndex === 1 ? ' player-active' : ''}">
+        <span class="player-name">Gracz 2</span>
         <strong>${gameState.players[1].score}</strong>
       </div>
-    </section>
+    </header>
 
     ${renderGameOver()}
 
     <main>
       <section class="board-section" aria-label="Plansza">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">Tura ${gameState.turn}</p>
-            <h2>Plansza</h2>
-          </div>
-          <span class="turn-badge">${escapeHtml(player.name)} gra</span>
-        </div>
-        <div class="board-controls">
-          <button type="button" class="button button-zoom" data-action="zoom" aria-pressed="${boardZoomed}">${boardZoomed ? 'Oddal' : 'Powiększ'}</button>
-        </div>
-        <div class="board-viewport${boardZoomed ? ' is-zoomed' : ''}" data-board-viewport>
+        <div class="board-viewport${boardScale > 1 ? ' is-zoomed' : ''} active-player-${gameState.currentPlayerIndex + 1}" data-board-viewport style="--board-scale: ${boardScale}">
           <div class="board-grid" role="grid" aria-label="Plansza 15 na 15">${renderBoard(analysis)}</div>
         </div>
-        <div class="move-preview" aria-live="polite">${renderPreview(analysis)}</div>
       </section>
 
+      <div class="move-preview" aria-live="polite">${renderPreview(analysis)}</div>
+
       <section class="play-panel" aria-label="Stojak i ruch">
-        <div class="section-heading rack-heading">
-          <div>
-            <p class="eyebrow">Aktualny gracz</p>
-            <h2>Stojak</h2>
-          </div>
-          <span class="rack-count">${player.rack.filter(Boolean).length} / 14</span>
-        </div>
         <div class="rack-grid" aria-label="Stojak gracza ${escapeHtml(player.name)}">${renderRack()}</div>
-        <div class="action-grid">
-          <button type="button" class="button button-primary" data-action="play" ${canPlay ? '' : 'disabled'}>Zagraj</button>
-          <button type="button" class="button" data-action="undo" ${isPlaying && draftPlacements.length > 0 ? '' : 'disabled'}>Cofnij</button>
-          <button type="button" class="button" data-action="shuffle" ${isPlaying ? '' : 'disabled'}>Tasuj</button>
-          <button type="button" class="button button-pass" data-action="pass" ${isPlaying ? '' : 'disabled'}>Pas</button>
-        </div>
       </section>
+      <footer class="action-grid">
+        <button type="button" class="button button-primary" data-action="play" ${canPlay ? '' : 'disabled'}>Zagraj</button>
+        <button type="button" class="button" data-action="undo" ${isPlaying && draftPlacements.length > 0 ? '' : 'disabled'}>Cofnij</button>
+        <button type="button" class="button" data-action="shuffle" ${isPlaying ? '' : 'disabled'}>Tasuj</button>
+        <button type="button" class="button button-pass" data-action="pass" ${isPlaying ? '' : 'disabled'}>Pas</button>
+      </footer>
     </main>
   `
+  if (previousScroll) {
+    const viewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
+    if (viewport) {
+      viewport.scrollLeft = previousScroll.left
+      viewport.scrollTop = previousScroll.top
+    }
+  }
 }
 
 function zoomToCell(row: number, col: number): void {
-  boardZoomed = true
+  boardScale = 2.5
   render()
   const viewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
   const cell = appRoot.querySelector<HTMLElement>(
@@ -284,19 +283,16 @@ function zoomToCell(row: number, col: number): void {
 
   const viewportRect = viewport.getBoundingClientRect()
   const cellRect = cell.getBoundingClientRect()
-  viewport.scrollTo({
-    left: Math.max(
-      0,
-      viewport.scrollLeft + cellRect.left - viewportRect.left + cellRect.width / 2 -
-        viewport.clientWidth / 2,
-    ),
-    top: Math.max(
-      0,
-      viewport.scrollTop + cellRect.top - viewportRect.top + cellRect.height / 2 -
-        viewport.clientHeight / 2,
-    ),
-    behavior: 'smooth',
-  })
+  viewport.scrollLeft = Math.max(
+    0,
+    viewport.scrollLeft + cellRect.left - viewportRect.left + cellRect.width / 2 -
+      viewport.clientWidth / 2,
+  )
+  viewport.scrollTop = Math.max(
+    0,
+    viewport.scrollTop + cellRect.top - viewportRect.top + cellRect.height / 2 -
+      viewport.clientHeight / 2,
+  )
 }
 
 function updateCurrentRack(rack: GameState['players'][number]['rack']): void {
@@ -365,7 +361,7 @@ function updateDropHighlight(target: HTMLElement | null): void {
       (placement) => placement.row === row && placement.col === col,
     )
     if (gameState.board[row][col].tile === null && !occupiedByDraft) cell.classList.add('drop-target')
-  } else if (slot) {
+  } else if (slot?.dataset.rackIndex !== undefined) {
     slot.classList.add('drop-target')
   }
 }
@@ -406,6 +402,31 @@ appRoot.addEventListener('pointerdown', (event) => {
   if (event.button !== 0 || gameState.status === 'finished') return
   const target = event.target instanceof Element ? event.target : null
   if (!target) return
+  const viewport = target.closest<HTMLElement>('[data-board-viewport]')
+  if (viewport) {
+    boardPointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    if (boardPointers.size >= 2) {
+      const pointerIds = Array.from(boardPointers.keys()).slice(-2) as [number, number]
+      const first = boardPointers.get(pointerIds[0])
+      const second = boardPointers.get(pointerIds[1])
+      if (first && second) {
+        const rect = viewport.getBoundingClientRect()
+        const midpointX = (first.x + second.x) / 2 - rect.left
+        const midpointY = (first.y + second.y) / 2 - rect.top
+        pinchInteraction = {
+          pointerIds,
+          startDistance: Math.hypot(second.x - first.x, second.y - first.y),
+          startScale: boardScale,
+          anchorX: (viewport.scrollLeft + midpointX) / boardScale,
+          anchorY: (viewport.scrollTop + midpointY) / boardScale,
+        }
+        pointerInteraction = null
+        appRoot.setPointerCapture(event.pointerId)
+        event.preventDefault()
+        return
+      }
+    }
+  }
 
   const rackSlot = target.closest<HTMLElement>('.rack-slot')
   const boardCell = target.closest<HTMLElement>('.board-cell')
@@ -431,8 +452,7 @@ appRoot.addEventListener('pointerdown', (event) => {
     }
   }
 
-  const viewport = target.closest<HTMLElement>('[data-board-viewport]')
-  if (!source && !viewport?.classList.contains('is-zoomed')) return
+  if (!source && !viewport) return
 
   pointerInteraction = {
     pointerId: event.pointerId,
@@ -447,6 +467,27 @@ appRoot.addEventListener('pointerdown', (event) => {
 })
 
 appRoot.addEventListener('pointermove', (event) => {
+  if (boardPointers.has(event.pointerId)) {
+    boardPointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+  }
+  if (pinchInteraction?.pointerIds.includes(event.pointerId)) {
+    const first = boardPointers.get(pinchInteraction.pointerIds[0])
+    const second = boardPointers.get(pinchInteraction.pointerIds[1])
+    const viewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
+    if (first && second && viewport && pinchInteraction.startDistance > 0) {
+      const rect = viewport.getBoundingClientRect()
+      const midpointX = (first.x + second.x) / 2 - rect.left
+      const midpointY = (first.y + second.y) / 2 - rect.top
+      const distance = Math.hypot(second.x - first.x, second.y - first.y)
+      boardScale = Math.min(2.5, Math.max(1, pinchInteraction.startScale * distance / pinchInteraction.startDistance))
+      viewport.classList.toggle('is-zoomed', boardScale > 1)
+      viewport.style.setProperty('--board-scale', String(boardScale))
+      viewport.scrollLeft = Math.max(0, pinchInteraction.anchorX * boardScale - midpointX)
+      viewport.scrollTop = Math.max(0, pinchInteraction.anchorY * boardScale - midpointY)
+      event.preventDefault()
+    }
+    return
+  }
   const interaction = pointerInteraction
   if (!interaction || interaction.pointerId !== event.pointerId) return
   const deltaX = event.clientX - interaction.startX
@@ -469,7 +510,7 @@ appRoot.addEventListener('pointermove', (event) => {
       appRoot.append(preview)
     }
     preview.style.left = `${event.clientX}px`
-    preview.style.top = `${event.clientY - (event.pointerType === 'touch' ? 50 : 0)}px`
+    preview.style.top = `${event.clientY}px`
     const target = document.elementFromPoint(event.clientX, event.clientY)
     updateDropHighlight(target instanceof HTMLElement ? target : null)
   } else {
@@ -483,6 +524,15 @@ appRoot.addEventListener('pointermove', (event) => {
 })
 
 appRoot.addEventListener('pointerup', (event) => {
+  boardPointers.delete(event.pointerId)
+  if (pinchInteraction?.pointerIds.includes(event.pointerId)) {
+    pinchInteraction = null
+    pointerInteraction = null
+    suppressNextClick = true
+    window.setTimeout(() => { suppressNextClick = false }, 0)
+    render()
+    return
+  }
   const interaction = pointerInteraction
   if (!interaction || interaction.pointerId !== event.pointerId) return
 
@@ -496,7 +546,9 @@ appRoot.addEventListener('pointerup', (event) => {
   pointerInteraction = null
 })
 
-appRoot.addEventListener('pointercancel', () => {
+appRoot.addEventListener('pointercancel', (event) => {
+  boardPointers.delete(event.pointerId)
+  if (pinchInteraction?.pointerIds.includes(event.pointerId)) pinchInteraction = null
   pointerInteraction = null
   clearPointerInteraction()
 })
@@ -518,7 +570,7 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'zoom') {
-    boardZoomed = !boardZoomed
+    boardScale = boardScale > 1 ? 1 : 2.5
     render()
     return
   }
@@ -527,7 +579,7 @@ appRoot.addEventListener('click', (event) => {
     draftPlacements = []
     selectedTileId = null
     boardCursor = null
-    lastBoardTap = null
+    boardScale = 1
     render()
     return
   }
@@ -597,41 +649,6 @@ appRoot.addEventListener('click', (event) => {
   if (button.dataset.cellRow !== undefined && button.dataset.cellCol !== undefined) {
     const row = Number(button.dataset.cellRow)
     const col = Number(button.dataset.cellCol)
-    const now = Date.now()
-    const hasDraftAtCell = draftPlacements.some(
-      (placement) => placement.row === row && placement.col === col,
-    )
-    if (
-      selectedTileId === null &&
-      !hasDraftAtCell &&
-      lastBoardTap?.row === row &&
-      lastBoardTap.col === col &&
-      now - lastBoardTap.time < 350
-    ) {
-      lastBoardTap = null
-      if (gameState.board[row][col].tile === null) {
-        if (boardCursor?.row === row && boardCursor.col === col) {
-          boardCursor = boardCursor.direction === 'right'
-            ? { row, col, direction: 'down' }
-            : null
-        } else {
-          boardCursor = { row, col, direction: 'right' }
-        }
-      }
-      if (boardZoomed) {
-        boardZoomed = false
-        render()
-      } else {
-        zoomToCell(row, col)
-      }
-      return
-    }
-    if (!hasDraftAtCell && selectedTileId === null) {
-      lastBoardTap = { row, col, time: now }
-    } else {
-      lastBoardTap = null
-    }
-
     const existingDraft = draftPlacements.findIndex(
       (placement) => placement.row === row && placement.col === col,
     )
@@ -643,7 +660,11 @@ appRoot.addEventListener('click', (event) => {
     }
     if (gameState.board[row][col].tile === null && selectedTileId !== null) {
       placeDraftTile(selectedTileId, row, col)
-      render()
+      if (boardScale === 1) {
+        zoomToCell(row, col)
+      } else {
+        render()
+      }
       return
     }
     if (gameState.board[row][col].tile === null && selectedTileId === null) {
@@ -656,15 +677,15 @@ appRoot.addEventListener('click', (event) => {
       } else {
         boardCursor = { row, col, direction: 'right' }
       }
-      render()
+      if (boardScale === 1) {
+        zoomToCell(row, col)
+      } else {
+        render()
+      }
       return
     }
-
+    if (boardScale === 1) zoomToCell(row, col)
   }
 })
-
-if (themePreference === 'system') {
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render)
-}
 
 render()
