@@ -5,6 +5,7 @@ import {
   type DictionaryMode,
   type ModeAwareDictionary,
 } from './engine/dictionary.ts'
+import { findBotMove } from './engine/bot.ts'
 import { analyzeMove, commitMove, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
@@ -23,6 +24,7 @@ interface BoardCursor {
 }
 
 type ThemePreference = 'light' | 'dark'
+type GameMode = 'two-player' | 'solo'
 
 type DragSource =
   | { kind: 'rack'; tileId: string }
@@ -56,10 +58,18 @@ const app = document.querySelector<HTMLDivElement>('#app')
 if (!app) throw new Error('Missing app root')
 const appRoot = app
 
-let gameState = createInitialGameState(['Gracz 1', 'Gracz 2'])
+let gameMode: GameMode = 'two-player'
+function createGameState(mode: GameMode): GameState {
+  return createInitialGameState(mode === 'solo' ? ['Gracz', 'Bot'] : ['Gracz 1', 'Gracz 2'])
+}
+
+let gameState = createGameState(gameMode)
 let draftPlacements: DraftPlacement[] = []
 let selectedTileId: string | null = null
 let boardCursor: BoardCursor | null = null
+let botThinking = false
+let botStatus = ''
+let botTurnRequestId = 0
 let boardScale = 1
 let pointerInteraction: PointerInteraction | null = null
 let pinchInteraction: PinchInteraction | null = null
@@ -94,6 +104,24 @@ function getCurrentPlayer(): GameState['players'][number] {
   const player = gameState.players[gameState.currentPlayerIndex]
   if (!player) throw new Error('Nie znaleziono aktualnego gracza.')
   return player
+}
+
+function isBotTurn(): boolean {
+  return gameMode === 'solo' && gameState.currentPlayerIndex === 1
+}
+
+function resetGame(mode: GameMode = gameMode): void {
+  gameMode = mode
+  botTurnRequestId += 1
+  botThinking = false
+  botStatus = ''
+  gameState = createGameState(gameMode)
+  draftPlacements = []
+  selectedTileId = null
+  boardCursor = null
+  boardScale = 1
+  render()
+  runBotTurn()
 }
 
 function getDraftAnalysis(): MoveAnalysisResult | null {
@@ -162,7 +190,7 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
             ? ', pole startowe'
             : ', puste'
 
-      return `<button type="button" class="board-cell ${bonusClass} ${tileClass} ${cursorClass}" data-cell-row="${row}" data-cell-col="${col}" aria-label="Wiersz ${row + 1}, kolumna ${col + 1}${tileDescription}${cursorClass ? ', kursor aktywny' : ''}">${content}${cursor}${scoreBadge}</button>`
+      return `<button type="button" class="board-cell ${bonusClass} ${tileClass} ${cursorClass}" data-cell-row="${row}" data-cell-col="${col}" aria-label="Wiersz ${row + 1}, kolumna ${col + 1}${tileDescription}${cursorClass ? ', kursor aktywny' : ''}" ${isBotTurn() ? 'disabled' : ''}>${content}${cursor}${scoreBadge}</button>`
     }).join(''),
   ).join('')
 }
@@ -178,7 +206,7 @@ function renderRack(): string {
     const tile = player.rack[index] ?? null
     const visibleTile = tile && !draftedTileIds.has(tile.id) ? tile : null
     const selected = visibleTile?.id === selectedTileId
-    const disabled = gameState.status === 'finished' ||
+    const disabled = gameState.status === 'finished' || isBotTurn() || botThinking ||
       (!visibleTile && !selectedTileId && draftPlacements.length === 0)
     const tileContent = visibleTile
       ? `<span class="tile-letter">${escapeHtml(visibleTile.letter)}</span><span class="tile-points">${visibleTile.points}</span>`
@@ -189,6 +217,12 @@ function renderRack(): string {
 }
 
 function renderPreview(analysis: MoveAnalysisResult | null): string {
+  if (botThinking) {
+    return '<p class="preview-hint" role="status">Bot myśli…</p>'
+  }
+  if (botStatus) {
+    return `<p class="preview-hint" role="status">${escapeHtml(botStatus)}</p>`
+  }
   if (!analysis) {
     return '<p class="preview-hint">Wybierz płytkę ze stojaka albo wskaż pole kursorem.</p>'
   }
@@ -237,6 +271,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   const analysis = gameState.status === 'playing' ? getDraftAnalysis() : null
   const canPlay = analysis?.ok === true
   const isPlaying = gameState.status === 'playing'
+  const canAct = isPlaying && !isBotTurn() && !botThinking
   const darkTheme = isDarkTheme()
 
   applyTheme()
@@ -248,16 +283,19 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           <button type="button" class="button button-zoom" data-action="zoom" aria-label="${boardScale > 1 ? 'Oddal planszę' : 'Przybliż planszę'}" aria-pressed="${boardScale > 1}">${boardScale > 1 ? '1×' : 'Zoom'}</button>
           <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
           <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
-          <button type="button" class="button button-hint" disabled aria-label="Podpowiedź — wkrótce">💡 Podpowiedź</button>
+          <select class="button button-mode" data-action="game-mode" aria-label="Tryb gry">
+            <option value="two-player"${gameMode === 'two-player' ? ' selected' : ''}>2 graczy</option>
+            <option value="solo"${gameMode === 'solo' ? ' selected' : ''}>Solo vs Bot</option>
+          </select>
         </div>
       </div>
       <div class="score-row">
         <div class="player-score player-one${isPlaying && gameState.currentPlayerIndex === 0 ? ' player-active' : ''}">
-          <span class="player-name">Gracz 1</span>
+          <span class="player-name">${escapeHtml(gameState.players[0].name)}</span>
           <strong>${gameState.players[0].score}</strong>
         </div>
         <div class="player-score player-two${isPlaying && gameState.currentPlayerIndex === 1 ? ' player-active' : ''}">
-          <span class="player-name">Gracz 2</span>
+          <span class="player-name">${escapeHtml(gameState.players[1].name)}</span>
           <strong>${gameState.players[1].score}</strong>
         </div>
       </div>
@@ -282,10 +320,10 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
         <div class="rack-grid" aria-label="Stojak gracza ${escapeHtml(player.name)}">${renderRack()}</div>
       </section>
       <footer class="action-grid">
-        <button type="button" class="button button-pass" data-action="pass" ${isPlaying ? '' : 'disabled'}>Pas</button>
-        <button type="button" class="button" data-action="shuffle" ${isPlaying ? '' : 'disabled'}>Tasuj</button>
-        <button type="button" class="button" data-action="undo" ${isPlaying && draftPlacements.length > 0 ? '' : 'disabled'}>Cofnij</button>
-        <button type="button" class="button button-primary" data-action="play" ${canPlay ? '' : 'disabled'}>Zagraj</button>
+        <button type="button" class="button button-pass" data-action="pass" ${canAct ? '' : 'disabled'}>Pas</button>
+        <button type="button" class="button" data-action="shuffle" ${canAct ? '' : 'disabled'}>Tasuj</button>
+        <button type="button" class="button" data-action="undo" ${canAct && draftPlacements.length > 0 ? '' : 'disabled'}>Cofnij</button>
+        <button type="button" class="button button-primary" data-action="play" ${canPlay && canAct ? '' : 'disabled'}>Zagraj</button>
       </footer>
     </main>
   `
@@ -322,6 +360,7 @@ async function loadCommonDictionary(): Promise<void> {
     if (dictionaryMode === 'full') {
       dictionaryStatus = 'Ładowanie pełnego słownika'
       render()
+      runBotTurn()
       void loadExtendedDictionary()
       return
     }
@@ -333,6 +372,7 @@ async function loadCommonDictionary(): Promise<void> {
     console.error('Nie udało się załadować /dictionary-common.txt.', error)
   }
   render()
+  runBotTurn()
 }
 
 async function loadExtendedDictionary(): Promise<void> {
@@ -360,6 +400,49 @@ async function loadExtendedDictionary(): Promise<void> {
     console.error('Nie udało się załadować /dictionary-extended.txt.', error)
   }
   render()
+}
+
+function runBotTurn(): void {
+  if (!isBotTurn() || gameState.status !== 'playing' || botThinking) return
+  if (!commonDictionary && dictionaryStatus === 'Słownik ładuje się') return
+
+  const requestId = ++botTurnRequestId
+  const turnState = gameState
+  botThinking = true
+  botStatus = ''
+  render()
+
+  window.setTimeout(() => {
+    void findBotMove(turnState, {
+      dictionary: commonDictionary ?? { has: () => false },
+      strategy: 'casual',
+    }).then((result) => {
+      if (requestId !== botTurnRequestId || gameState !== turnState) return
+      gameState = result.kind === 'move'
+        ? commitMove(gameState, result.proposal)
+        : passTurn(gameState)
+      botStatus = result.kind === 'pass'
+        ? 'Bot nie znalazł legalnego ruchu i spasował.'
+        : ''
+      botThinking = false
+      draftPlacements = []
+      selectedTileId = null
+      boardCursor = null
+      botTurnRequestId += 1
+      render()
+    }).catch((error: unknown) => {
+      console.error('Bot nie mógł wykonać ruchu; zamiast tego wykona pas.', error)
+      if (requestId !== botTurnRequestId || gameState !== turnState) return
+      gameState = passTurn(gameState)
+      botStatus = 'Wystąpił błąd bota — wykonano pas.'
+      botThinking = false
+      draftPlacements = []
+      selectedTileId = null
+      boardCursor = null
+      botTurnRequestId += 1
+      render()
+    })
+  }, 0)
 }
 
 function panBoardToCellIfNeeded(row: number, col: number): void {
@@ -523,7 +606,7 @@ function clearPointerInteraction(): void {
 }
 
 appRoot.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0 || gameState.status === 'finished') return
+  if (event.button !== 0 || gameState.status === 'finished' || isBotTurn() || botThinking) return
   const target = event.target instanceof Element ? event.target : null
   if (!target) return
   const viewport = target.closest<HTMLElement>('[data-board-viewport]')
@@ -677,6 +760,15 @@ appRoot.addEventListener('pointercancel', (event) => {
   clearPointerInteraction()
 })
 
+appRoot.addEventListener('change', (event) => {
+  if (!(event.target instanceof HTMLSelectElement)) return
+  if (event.target.dataset.action !== 'game-mode') return
+  const selectedMode = event.target.value
+  if (selectedMode === 'two-player' || selectedMode === 'solo') {
+    if (selectedMode !== gameMode) resetGame(selectedMode)
+  }
+})
+
 appRoot.addEventListener('click', (event) => {
   if (suppressNextClick) {
     suppressNextClick = false
@@ -713,14 +805,10 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'new-game') {
-    gameState = createInitialGameState(['Gracz 1', 'Gracz 2'])
-    draftPlacements = []
-    selectedTileId = null
-    boardCursor = null
-    boardScale = 1
-    render()
+    resetGame()
     return
   }
+  if (isBotTurn() || botThinking) return
   if (gameState.status === 'finished') return
 
   if (action === 'play') {
@@ -730,7 +818,9 @@ appRoot.addEventListener('click', (event) => {
       draftPlacements = []
       selectedTileId = null
       boardCursor = null
+      botStatus = ''
       render()
+      runBotTurn()
     }
     return
   }
@@ -751,7 +841,9 @@ appRoot.addEventListener('click', (event) => {
     draftPlacements = []
     selectedTileId = null
     boardCursor = null
+    botStatus = ''
     render()
+    runBotTurn()
     return
   }
 

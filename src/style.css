@@ -190,6 +190,13 @@ button:focus-visible {
   padding-inline: 4px;
 }
 
+.button-mode {
+  width: 90px;
+  min-width: 90px;
+  padding-inline: 3px;
+  font-size: 10px;
+}
+
 .bag-info {
   flex: 0 0 auto;
   color: var(--muted);
@@ -676,6 +683,11 @@ main {
 
   .button-hint {
     padding-inline: 3px;
+  }
+
+  .button-mode {
+    padding-inline: 1px;
+    font-size: 9px;
   }
 
   .toolbar-row {
