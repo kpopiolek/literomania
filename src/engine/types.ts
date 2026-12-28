@@ -40,6 +40,7 @@ export type Rack = [
 
 export interface Player {
   id: string
+  name: string
   rack: Rack
   score: number
 }
