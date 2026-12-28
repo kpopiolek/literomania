@@ -71,6 +71,30 @@ describe('bot move search', () => {
     expect(result).toMatchObject({ kind: 'pass', reason: 'no-move' })
   })
 
+  it('finds a word from late slots in a full rack with difficult Polish letters', async () => {
+    const state = makeState([])
+    const rack = createEmptyRack()
+    const letters = [
+      ...'ĄBCĆĘFGŹŁÓJH'.split(''),
+      'J',
+      'Ó',
+    ]
+    letters.forEach((letter, index) => {
+      const rackIndex = index < 7 ? index : index + 1
+      rack[rackIndex] = makeTile(`full-${index}`, letter)
+    })
+    state.players[0].rack = rack
+
+    const result = await findBotMove(state, {
+      dictionary: new Set(['HÓJ']),
+      strategy: 'casual',
+    })
+
+    expect(result.kind).toBe('move')
+    if (result.kind !== 'move') return
+    expect(result.proposal.words.map(({ word }) => word)).toContain('HÓJ')
+  })
+
   it('respects the candidate limit and can play a blank as a zero-point letter', async () => {
     const state = makeState([
       makeTile('blank', ' ', 0, true),

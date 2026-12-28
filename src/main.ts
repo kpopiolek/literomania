@@ -418,6 +418,16 @@ function runBotTurn(): void {
       strategy: 'casual',
     }).then((result) => {
       if (requestId !== botTurnRequestId || gameState !== turnState) return
+      if (result.kind === 'pass' && import.meta.env.DEV) {
+        const botRack = turnState.players[turnState.currentPlayerIndex]?.rack ?? []
+        console.warn('Bot spasował po wyszukiwaniu bez legalnego ruchu.', {
+          reason: result.reason,
+          candidatesEvaluated: result.candidatesEvaluated,
+          rackTileCount: botRack.filter((tile) => tile !== null).length,
+          rackLetters: botRack.flatMap((tile) => tile ? [tile.letter] : []),
+          dictionaryWordCount: commonDictionary?.size ?? 0,
+        })
+      }
       gameState = result.kind === 'move'
         ? commitMove(gameState, result.proposal)
         : passTurn(gameState)

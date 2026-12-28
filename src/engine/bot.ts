@@ -32,16 +32,16 @@ const POLISH_LETTERS = [
   'R', 'S', 'Ś', 'T', 'U', 'W', 'Y', 'Z', 'Ź', 'Ż',
 ]
 const DEFAULT_BUDGET_MS: Record<BotStrategy, number> = {
-  casual: 120,
-  strong: 400,
+  casual: 600,
+  strong: 1000,
 }
 const DEFAULT_MAX_CANDIDATES: Record<BotStrategy, number> = {
-  casual: 600,
-  strong: 4000,
+  casual: 6000,
+  strong: 12000,
 }
 const MAX_BUDGET_MS = 1000
 const MAX_CANDIDATES = 12000
-const YIELD_EVERY = 16
+const YIELD_EVERY = 128
 
 function getNow(): number {
   return performance.now()
@@ -64,19 +64,29 @@ function makeSearchState(
   return { ...state, players }
 }
 
-function getStartCoordinates(board: GameState['board']): Coordinate[] {
+function getStartCoordinates(
+  board: GameState['board'],
+  maxDistance: number,
+): Coordinate[] {
   const occupied: Coordinate[] = []
   for (let row = 0; row < BOARD_SIZE; row += 1) {
     for (let col = 0; col < BOARD_SIZE; col += 1) {
       if (board[row][col].tile !== null) occupied.push({ row, col })
     }
   }
-  const anchors = occupied.length > 0 ? occupied : [{ row: 7, col: 7 }]
-
-  return Array.from({ length: BOARD_SIZE * BOARD_SIZE }, (_, index) => ({
+  if (occupied.length === 0) return [{ row: 7, col: 7 }]
+  const anchors = occupied
+  const coordinates = Array.from({ length: BOARD_SIZE * BOARD_SIZE }, (_, index) => ({
     row: Math.floor(index / BOARD_SIZE),
     col: index % BOARD_SIZE,
-  })).sort((left, right) => {
+  }))
+  const nearbyCoordinates = coordinates.filter((coordinate) =>
+    Math.min(...anchors.map((anchor) =>
+      Math.abs(coordinate.row - anchor.row) + Math.abs(coordinate.col - anchor.col),
+    )) <= maxDistance,
+  )
+
+  return nearbyCoordinates.sort((left, right) => {
     const leftDistance = Math.min(...anchors.map((anchor) =>
       Math.abs(left.row - anchor.row) + Math.abs(left.col - anchor.col),
     ))
@@ -106,9 +116,9 @@ export async function findBotMove(
     return { kind: 'pass', reason: 'no-move', candidatesEvaluated: 0 }
   }
 
+  const rackTileCount = currentPlayer.rack.filter((tile) => tile !== null).length
   const deadline = getNow() + Math.min(timeBudgetMs, MAX_BUDGET_MS)
   const candidateLimit = Math.min(maxCandidates, MAX_CANDIDATES)
-  const starts = getStartCoordinates(state.board)
   const directions: Coordinate[] = [{ row: 0, col: 1 }, { row: 1, col: 0 }]
   const seen = new Set<string>()
   let candidatesEvaluated = 0
@@ -122,6 +132,7 @@ export async function findBotMove(
     placements: TilePlacement[],
     usedRackIndexes: Set<number>,
     blankAssignments: Map<number, string>,
+    maxPlacements: number,
   ): Promise<void> {
     if (stopReason) return
     if (getNow() >= deadline) {
@@ -139,6 +150,7 @@ export async function findBotMove(
         placements,
         usedRackIndexes,
         blankAssignments,
+        maxPlacements,
       )
       return
     }
@@ -185,7 +197,7 @@ export async function findBotMove(
           }
         }
 
-        if (!stopReason) {
+        if (!stopReason && placements.length < maxPlacements) {
           await searchLine(
             row + direction.row,
             col + direction.col,
@@ -193,6 +205,7 @@ export async function findBotMove(
             placements,
             usedRackIndexes,
             blankAssignments,
+            maxPlacements,
           )
         }
 
@@ -203,9 +216,21 @@ export async function findBotMove(
     }
   }
 
-  for (const start of starts) {
-    for (const direction of directions) {
-      await searchLine(start.row, start.col, direction, [], new Set(), new Map())
+  for (let maxPlacements = 1; maxPlacements <= rackTileCount; maxPlacements += 1) {
+    const starts = getStartCoordinates(state.board, maxPlacements)
+    for (const start of starts) {
+      for (const direction of directions) {
+        await searchLine(
+          start.row,
+          start.col,
+          direction,
+          [],
+          new Set(),
+          new Map(),
+          maxPlacements,
+        )
+        if (stopReason) break
+      }
       if (stopReason) break
     }
     if (stopReason) break
