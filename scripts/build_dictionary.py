@@ -57,10 +57,13 @@ def read_word_set(path: Path, *, comments: bool = False) -> set[str]:
     return words
 
 
-def read_polimorf(path: Path) -> tuple[set[str], set[str], set[str]]:
+def read_polimorf(
+    path: Path,
+) -> tuple[set[str], set[str], set[str], dict[str, set[str]]]:
     words: set[str] = set()
     names: set[str] = set()
     pospolite_allow_forms: set[str] = set()
+    forms_by_lemma: dict[str, set[str]] = {}
     with path.open("r", encoding="utf-8-sig", newline="") as source:
         reader = csv.reader(source, delimiter="\t")
         for row in reader:
@@ -90,7 +93,10 @@ def read_polimorf(path: Path) -> tuple[set[str], set[str], set[str]]:
                 continue
 
             words.add(normalize_upper(forma))
-    return words, names, pospolite_allow_forms
+            forms_by_lemma.setdefault(normalize_upper(lemat), set()).add(
+                normalize_upper(forma)
+            )
+    return words, names, pospolite_allow_forms, forms_by_lemma
 
 
 def write_word_list(path: Path, words: set[str]) -> None:
@@ -149,7 +155,12 @@ def main() -> None:
     if not args.popular.exists():
         raise FileNotFoundError(f"Missing popular-word file: {args.popular}")
 
-    polimorf_words, polimorf_names, pospolite_allow_forms = read_polimorf(args.polimorf)
+    (
+        polimorf_words,
+        polimorf_names,
+        pospolite_allow_forms,
+        forms_by_lemma,
+    ) = read_polimorf(args.polimorf)
     popular_words = read_word_set(args.popular)
     intersection = polimorf_words & popular_words
 
@@ -170,7 +181,11 @@ def main() -> None:
     profanity = set()
     if profanity_path is not None:
         if profanity_path.exists():
-            profanity = intersection & read_word_set(profanity_path)
+            profanity_words = read_word_set(profanity_path)
+            profanity_forms = set(profanity_words)
+            for lemma in profanity_words:
+                profanity_forms.update(forms_by_lemma.get(lemma, set()))
+            profanity = intersection & profanity_forms
 
     name_allow_forms = {
         normalize_upper(word)

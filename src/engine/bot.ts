@@ -14,10 +14,21 @@ import type {
 } from './types.ts'
 
 export type BotStrategy = 'casual' | 'strong'
+export const BOT_DIFFICULTIES = [
+  'Przeciętny',
+  'Regularny',
+  'Zawodowiec',
+  'Ekspert',
+  'Mistrz',
+] as const
+export type BotDifficulty = typeof BOT_DIFFICULTIES[number]
 
 export interface BotOptions {
   dictionary: IterableWordDictionary
   strategy?: BotStrategy
+  difficulty?: BotDifficulty
+  bestScoreOnly?: boolean
+  random?: () => number
   timeBudgetMs?: number
   maxCandidates?: number
 }
@@ -42,6 +53,13 @@ const DEFAULT_BUDGET_MS: Record<BotStrategy, number> = {
 const DEFAULT_MAX_CANDIDATES: Record<BotStrategy, number> = {
   casual: 6000,
   strong: 12000,
+}
+const DIFFICULTY_SCORE_RANGES: Record<BotDifficulty, readonly [number, number]> = {
+  Przeciętny: [0.3, 0.5],
+  Regularny: [0.5, 0.65],
+  Zawodowiec: [0.65, 0.75],
+  Ekspert: [0.75, 0.95],
+  Mistrz: [0.95, 1],
 }
 const MAX_BUDGET_MS = 1000
 const MAX_CANDIDATES = 12000
@@ -207,11 +225,69 @@ function makeSearchStateKey(
     .join('|')
 }
 
+function chooseRandomProposal(
+  proposals: MoveProposal[],
+  random: () => number,
+): MoveProposal {
+  const sample = random()
+  if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
+    throw new RangeError('Bot random source must return a number from 0 to less than 1.')
+  }
+  const proposal = proposals[Math.floor(sample * proposals.length)]
+  if (!proposal) throw new Error('Expected at least one legal bot proposal.')
+  return proposal
+}
+
+function chooseProposal(
+  proposals: MoveProposal[],
+  difficulty: BotDifficulty,
+  random: () => number,
+  bestScoreOnly: boolean,
+): MoveProposal {
+  let bestScore = Number.NEGATIVE_INFINITY
+  for (const proposal of proposals) {
+    bestScore = Math.max(bestScore, proposal.totalScore)
+  }
+  const bestProposals = proposals.filter(({ totalScore }) => totalScore === bestScore)
+  if (bestScoreOnly) {
+    const bestProposal = bestProposals[0]
+    if (!bestProposal) throw new Error('Expected at least one legal bot proposal.')
+    return bestProposal
+  }
+  if (bestScore <= 0) return chooseRandomProposal(proposals, random)
+
+  const [minimum, maximum] = DIFFICULTY_SCORE_RANGES[difficulty]
+  const inRange = proposals.filter(({ totalScore }) => {
+    const ratio = totalScore / bestScore
+    return ratio >= minimum && ratio <= maximum
+  })
+  if (inRange.length > 0) return chooseRandomProposal(inRange, random)
+
+  let nearestDistance = Number.POSITIVE_INFINITY
+  let nearestProposals: MoveProposal[] = []
+  for (const proposal of proposals) {
+    const ratio = proposal.totalScore / bestScore
+    const distance = ratio < minimum
+      ? minimum - ratio
+      : ratio > maximum
+        ? ratio - maximum
+        : 0
+    if (distance < nearestDistance) {
+      nearestDistance = distance
+      nearestProposals = [proposal]
+    } else if (distance === nearestDistance) {
+      nearestProposals.push(proposal)
+    }
+  }
+  return chooseRandomProposal(nearestProposals, random)
+}
+
 export async function findBotMove(
   state: GameState,
   options: BotOptions,
 ): Promise<BotMoveResult> {
   const strategy = options.strategy ?? 'casual'
+  const difficulty = options.difficulty ?? 'Mistrz'
   const timeBudgetMs = options.timeBudgetMs ?? DEFAULT_BUDGET_MS[strategy]
   const maxCandidates = options.maxCandidates ?? DEFAULT_MAX_CANDIDATES[strategy]
   if (!Number.isFinite(timeBudgetMs) || timeBudgetMs <= 0) {
@@ -237,10 +313,10 @@ export async function findBotMove(
   const candidateLimit = Math.min(maxCandidates, MAX_CANDIDATES)
   const anchors = getAnchors(state)
   const crossChecks = makeCrossChecks(state, trie)
+  const bestScoreOnly = options.bestScoreOnly ?? options.difficulty === undefined
   const seen = new Set<string>()
+  const legalProposals: MoveProposal[] = []
   let candidatesEvaluated = 0
-  let bestProposal: MoveProposal | null = null
-  let bestHeuristicScore = Number.NEGATIVE_INFINITY
   let stopReason: 'time-limit' | 'candidate-limit' | null = null
   let operations = 0
 
@@ -269,15 +345,7 @@ export async function findBotMove(
       { dictionary: options.dictionary },
     )
     if (result.ok) {
-      const shortWordPenalty = state.bag.length > 0
-        ? result.proposal.words.filter(({ word }) => word.length === 2).length * 6
-        : 0
-      const lengthBonus = Math.max(0, placements.length - 3)
-      const heuristicScore = result.proposal.totalScore - shortWordPenalty + lengthBonus
-      if (heuristicScore > bestHeuristicScore) {
-        bestHeuristicScore = heuristicScore
-        bestProposal = result.proposal
-      }
+      legalProposals.push(result.proposal)
     }
     if (candidatesEvaluated % YIELD_EVERY === 0) {
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -418,8 +486,17 @@ export async function findBotMove(
     if (stopReason) break
   }
 
-  if (bestProposal) {
-    return { kind: 'move', proposal: bestProposal, candidatesEvaluated }
+  if (legalProposals.length > 0) {
+    return {
+      kind: 'move',
+      proposal: chooseProposal(
+        legalProposals,
+        difficulty,
+        options.random ?? Math.random,
+        bestScoreOnly,
+      ),
+      candidatesEvaluated,
+    }
   }
   return {
     kind: 'pass',

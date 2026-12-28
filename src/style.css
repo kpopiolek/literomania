@@ -197,6 +197,25 @@ button:focus-visible {
   font-size: 10px;
 }
 
+.difficulty-row {
+  justify-content: flex-end;
+}
+
+.bot-difficulty-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.button-difficulty {
+  min-width: 112px;
+  padding-inline: 5px;
+  font-size: 10px;
+}
+
 .bag-info {
   flex: 0 0 auto;
   color: var(--muted);

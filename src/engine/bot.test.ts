@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { findBotMove } from './bot.ts'
+import { BOT_DIFFICULTIES, findBotMove } from './bot.ts'
 import { createEmptyRack } from './config.ts'
 import { commitMove, passTurn } from './move.ts'
 import { createInitialGameState } from './setup.ts'
@@ -21,6 +21,77 @@ function makeState(tiles: Tile[]): GameState {
 }
 
 describe('bot move search', () => {
+  it('selects legal proposals within each configured difficulty range', async () => {
+    const letters = 'ABCDEFG'.split('')
+    const state = makeState(
+      letters.map((letter, index) => makeTile(letter, letter, index + 1)),
+    )
+    const dictionary = new Set(
+      letters.flatMap((letter, index) =>
+        letters.slice(index + 1).map((nextLetter) => letter + nextLetter),
+      ),
+    )
+    const expectedRanges = [
+      [0.3, 0.5],
+      [0.5, 0.65],
+      [0.65, 0.75],
+      [0.75, 0.95],
+      [0.95, 1],
+    ] as const
+
+    for (const [index, difficulty] of BOT_DIFFICULTIES.entries()) {
+      const result = await findBotMove(state, {
+        dictionary,
+        difficulty,
+        random: () => 0,
+        maxCandidates: 6000,
+        timeBudgetMs: 1000,
+      })
+
+      expect(result.kind).toBe('move')
+      if (result.kind !== 'move') continue
+      const ratio = result.proposal.totalScore / 26
+      expect(ratio).toBeGreaterThanOrEqual(expectedRanges[index][0])
+      expect(ratio).toBeLessThanOrEqual(expectedRanges[index][1])
+    }
+  })
+
+  it('chooses the nearest legal score when a difficulty range is empty', async () => {
+    const state = makeState([
+      makeTile('a', 'A', 1),
+      makeTile('b', 'B', 3),
+      makeTile('c', 'C', 2),
+      makeTile('d', 'D', 3),
+    ])
+    const result = await findBotMove(state, {
+      dictionary: new Set(['AB', 'CD']),
+      difficulty: 'Przeciętny',
+      random: () => 0,
+    })
+
+    expect(result.kind).toBe('move')
+    if (result.kind !== 'move') return
+    expect(result.proposal.totalScore).toBe(8)
+  })
+
+  it('can return the top-scoring proposal regardless of difficulty', async () => {
+    const state = makeState([
+      makeTile('a', 'A', 1),
+      makeTile('b', 'B', 3),
+      makeTile('c', 'C', 2),
+      makeTile('d', 'D', 3),
+    ])
+    const result = await findBotMove(state, {
+      dictionary: new Set(['AB', 'CD']),
+      difficulty: 'Przeciętny',
+      bestScoreOnly: true,
+    })
+
+    expect(result.kind).toBe('move')
+    if (result.kind !== 'move') return
+    expect(result.proposal.totalScore).toBe(10)
+  })
+
   it('finds a first word through the center', async () => {
     const state = makeState([makeTile('a', 'A'), makeTile('b', 'B')])
     const result = await findBotMove(state, {

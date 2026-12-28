@@ -4,7 +4,7 @@ import {
   parseDictionary,
   type WordDictionary,
 } from './engine/dictionary.ts'
-import { findBotMove } from './engine/bot.ts'
+import { BOT_DIFFICULTIES, findBotMove, type BotDifficulty } from './engine/bot.ts'
 import { analyzeMove, commitMove, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
@@ -63,6 +63,7 @@ if (!app) throw new Error('Missing app root')
 const appRoot = app
 
 let gameMode: GameMode = 'two-player'
+let botDifficulty: BotDifficulty = 'Regularny'
 function createGameState(mode: GameMode): GameState {
   return createInitialGameState(mode === 'solo' ? ['Gracz', 'Bot'] : ['Gracz 1', 'Gracz 2'])
 }
@@ -316,6 +317,17 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           </select>
         </div>
       </div>
+      ${gameMode === 'solo' ? `
+          <div class="toolbar-row difficulty-row">
+            <label class="bot-difficulty-label" for="bot-difficulty">Poziom bota
+              <select id="bot-difficulty" class="button button-difficulty" data-action="bot-difficulty" aria-label="Poziom trudności bota">
+                ${BOT_DIFFICULTIES.map((difficulty) =>
+                  `<option value="${difficulty}"${botDifficulty === difficulty ? ' selected' : ''}>${difficulty}</option>`,
+                ).join('')}
+              </select>
+            </label>
+          </div>
+        ` : ''}
       <div class="score-row">
         <div class="player-score player-one${isPlaying && gameState.currentPlayerIndex === 0 ? ' player-active' : ''}">
           <span class="player-name">${escapeHtml(gameState.players[0].name)}</span>
@@ -350,13 +362,13 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
       </section>
       <footer class="action-grid">
         <div class="action-row action-row-primary">
-          <button type="button" class="button" data-action="undo" ${canAct && draftPlacements.length > 0 ? '' : 'disabled'}>Cofnij</button>
+          <button type="button" class="button" data-action="undo" ${canAct && (draftPlacements.length > 0 || hintProposal !== null) ? '' : 'disabled'}>Cofnij</button>
           <button type="button" class="button button-primary" data-action="play" ${canPlay && canAct ? '' : 'disabled'}>Zagraj</button>
         </div>
         <div class="action-row action-row-secondary">
           <button type="button" class="button" data-action="shuffle" ${canAct ? '' : 'disabled'}>Tasuj</button>
           <button type="button" class="button button-pass" data-action="pass" ${canAct ? '' : 'disabled'}>Pas</button>
-          <button type="button" class="button" data-action="hint" ${canAct && !hintBusy ? '' : 'disabled'}>Podpowiedź</button>
+          <button type="button" class="button" data-action="hint" ${canAct && !hintBusy ? '' : 'disabled'}>${hintProposal ? 'Zatwierdź' : 'Podpowiedź'}</button>
         </div>
       </footer>
     </main>
@@ -459,6 +471,7 @@ function runBotTurn(): void {
     void findBotMove(turnState, {
       dictionary: commonDictionary ?? new Set<string>(),
       strategy: 'casual',
+      difficulty: botDifficulty,
     }).then((result) => {
       if (requestId !== botTurnRequestId || gameState !== turnState) return
       if (result.kind === 'pass' && import.meta.env.DEV) {
@@ -526,14 +539,15 @@ async function showHint(): Promise<void> {
   try {
     const result = await findBotMove(turnState, {
       dictionary: activeDictionary,
-      strategy: 'casual',
+      difficulty: 'Mistrz',
+      bestScoreOnly: true,
     })
     if (requestId !== hintRequestId || gameState !== turnState) return
     hintBusy = false
     if (result.kind === 'move') {
       hintProposal = result.proposal
       const words = result.proposal.words.map(({ word }) => word).join(', ')
-      hintStatus = `Podpowiedź: ${words} (+${result.proposal.totalScore} pkt). Zaznaczono ją na planszy.`
+      hintStatus = `Podpowiedź: ${words} (+${result.proposal.totalScore} pkt). Kliknij „Zatwierdź”, aby zagrać.`
     } else {
       hintStatus = 'Brak legalnego ruchu dla tego stojaka.'
     }
@@ -955,10 +969,22 @@ document.addEventListener('keydown', (event) => {
 
 appRoot.addEventListener('change', (event) => {
   if (!(event.target instanceof HTMLSelectElement)) return
-  if (event.target.dataset.action !== 'game-mode') return
-  const selectedMode = event.target.value
-  if (selectedMode === 'two-player' || selectedMode === 'solo') {
-    if (selectedMode !== gameMode) resetGame(selectedMode)
+  const select = event.target
+  if (select.dataset.action === 'bot-difficulty') {
+    const selectedDifficulty = BOT_DIFFICULTIES.find(
+      (difficulty) => difficulty === select.value,
+    )
+    if (selectedDifficulty) {
+      botDifficulty = selectedDifficulty
+      render()
+    }
+    return
+  }
+  if (select.dataset.action === 'game-mode') {
+    const selectedMode = select.value
+    if (selectedMode === 'two-player' || selectedMode === 'solo') {
+      if (selectedMode !== gameMode) resetGame(selectedMode)
+    }
   }
 })
 
@@ -1007,7 +1033,19 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'hint') {
-    void showHint()
+    if (hintProposal) {
+      gameState = commitMove(gameState, hintProposal)
+      clearHint()
+      draftPlacements = []
+      draftStartCursor = null
+      selectedTileId = null
+      boardCursor = null
+      botStatus = ''
+      render()
+      runBotTurn()
+    } else {
+      void showHint()
+    }
     return
   }
   if (isBotTurn() || botThinking) return
@@ -1072,6 +1110,7 @@ appRoot.addEventListener('click', (event) => {
       }
     } else if (selectedTileId === null) {
       if (tile && !draftPlacements.some(({ tileId }) => tileId === tile.id)) {
+        clearHint()
         selectedTileId = tile.id
       }
     } else {
@@ -1111,6 +1150,7 @@ appRoot.addEventListener('click', (event) => {
       return
     }
     if (gameState.board[row][col].tile === null && selectedTileId === null) {
+      clearHint()
       if (boardCursor?.row === row && boardCursor.col === col) {
         if (boardCursor.direction === 'right') {
           boardCursor = { row, col, direction: 'down' }
