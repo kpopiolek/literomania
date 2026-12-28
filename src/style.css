@@ -459,6 +459,16 @@ main {
   line-height: 1.2;
 }
 
+.dictionary-status {
+  flex: 0 1 auto;
+  max-width: 35%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .preview-hint,
 .preview-error,
 .preview-valid p {
@@ -678,5 +688,10 @@ main {
 
   .bag-info {
     font-size: 10px;
+  }
+
+  .dictionary-status {
+    max-width: 30%;
+    font-size: 9px;
   }
 }

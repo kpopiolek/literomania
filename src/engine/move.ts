@@ -1,4 +1,5 @@
 import { BOARD_SIZE, START_POSITION } from './config.ts'
+import type { WordDictionary } from './dictionary.ts'
 import { refillRack } from './rack.ts'
 import type {
   Board,
@@ -20,8 +21,17 @@ type Direction = Coordinate
 const horizontal: Direction = { row: 0, col: 1 }
 const vertical: Direction = { row: 1, col: 0 }
 
-function failure(code: MoveErrorCode, message: string): MoveAnalysisResult {
-  return { ok: false, code, message }
+function failure(
+  code: MoveErrorCode,
+  message: string,
+  invalidWords?: string[],
+): MoveAnalysisResult {
+  return {
+    ok: false,
+    code,
+    message,
+    ...(invalidWords ? { invalidWords } : {}),
+  }
 }
 
 function isInBounds({ row, col }: Coordinate): boolean {
@@ -113,6 +123,7 @@ function scoreWord(
 export function analyzeMove(
   state: GameState,
   placements: TilePlacement[],
+  options?: { dictionary?: WordDictionary },
 ): MoveAnalysisResult {
   if (placements.length === 0) {
     return failure('EMPTY_MOVE', 'Połóż co najmniej jedną płytkę.')
@@ -224,6 +235,20 @@ export function analyzeMove(
       if (!words.some((existing) => existing.cells.map(coordinateKey).join('|') === key)) {
         words.push(scoreWord(state.board, tileMap, cells))
       }
+    }
+  }
+
+  if (options?.dictionary) {
+    const invalidWords = words
+      .map(({ word }) => word)
+      .map((word) => word.toLocaleUpperCase('pl-PL'))
+      .filter((word) => !options.dictionary?.has(word))
+    if (invalidWords.length > 0) {
+      return failure(
+        'UNKNOWN_WORD',
+        `Nie znaleziono w słowniku: ${invalidWords.join(', ')}.`,
+        invalidWords,
+      )
     }
   }
 

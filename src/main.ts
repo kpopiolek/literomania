@@ -1,4 +1,5 @@
 import './style.css'
+import { parseDictionary, type WordDictionary } from './engine/dictionary.ts'
 import { analyzeMove, commitMove, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
@@ -59,6 +60,8 @@ let pointerInteraction: PointerInteraction | null = null
 let pinchInteraction: PinchInteraction | null = null
 const boardPointers = new Map<number, BoardPointer>()
 let suppressNextClick = false
+let dictionary: WordDictionary | null = null
+let dictionaryStatus = 'Słownik ładuje się'
 
 const storedTheme = localStorage.getItem('literomania-theme')
 let themePreference: ThemePreference =
@@ -93,7 +96,11 @@ function getDraftAnalysis(): MoveAnalysisResult | null {
     return { row, col, rackIndex }
   })
 
-  return analyzeMove(gameState, placements)
+  return analyzeMove(
+    gameState,
+    placements,
+    dictionary ? { dictionary } : undefined,
+  )
 }
 
 function getPointClass(points: number, letter: string): string {
@@ -257,6 +264,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
 
       <div class="move-info">
         <div class="move-preview" aria-live="polite">${renderPreview(analysis)}</div>
+        <span class="dictionary-status" role="status" title="${escapeHtml(dictionaryStatus)}">${escapeHtml(dictionaryStatus)}</span>
         <span class="bag-info" aria-label="Płytek w woreczku">Woreczek: ${gameState.bag.length}</span>
       </div>
 
@@ -281,6 +289,26 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   if (autoPanTarget && boardScale > 1) {
     panBoardToCellIfNeeded(autoPanTarget.row, autoPanTarget.col)
   }
+}
+
+async function loadDictionary(): Promise<void> {
+  try {
+    const response = await fetch('/dictionary.txt')
+    if (!response.ok) {
+      throw new Error(`Odpowiedź HTTP ${response.status}`)
+    }
+    const parsed = parseDictionary(await response.text())
+    if (parsed.size === 0) {
+      throw new Error('Plik słownika nie zawiera żadnych haseł.')
+    }
+    dictionary = parsed
+    dictionaryStatus = 'Słownik aktywny'
+  } catch (error) {
+    dictionary = null
+    dictionaryStatus = 'Walidacja wyłączona'
+    console.error('Nie udało się załadować /dictionary.txt.', error)
+  }
+  render()
 }
 
 function panBoardToCellIfNeeded(row: number, col: number): void {
@@ -320,6 +348,7 @@ function panBoardToCellIfNeeded(row: number, col: number): void {
 function zoomToCell(row: number, col: number): void {
   boardScale = 2.5
   render()
+  void loadDictionary()
   const viewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
   const cell = appRoot.querySelector<HTMLElement>(
     `.board-cell[data-cell-row="${row}"][data-cell-col="${col}"]`,

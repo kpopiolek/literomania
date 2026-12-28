@@ -63,6 +63,45 @@ describe('move analysis', () => {
     expect(result.proposal.totalScore).toBe(4)
   })
 
+  it('keeps accepting words when no dictionary is provided', () => {
+    const state = makeState([makeTile('a', 'A'), makeTile('b', 'B')])
+
+    expect(analyzeMove(state, [
+      { row: 7, col: 6, rackIndex: 0 },
+      { row: 7, col: 7, rackIndex: 1 },
+    ])).toMatchObject({ ok: true })
+  })
+
+  it('checks dictionary entries case-insensitively with Polish letters', () => {
+    const state = makeState([
+      makeTile('a', 'ą'),
+      makeTile('b', 'ł'),
+      makeTile('c', 'ó'),
+      makeTile('d', 'ż'),
+    ])
+    const dictionary = new Set(['ĄŁÓŻ'])
+
+    expect(analyzeMove(state, [
+      { row: 7, col: 5, rackIndex: 0 },
+      { row: 7, col: 6, rackIndex: 1 },
+      { row: 7, col: 7, rackIndex: 2 },
+      { row: 7, col: 8, rackIndex: 3 },
+    ], { dictionary })).toMatchObject({ ok: true })
+  })
+
+  it('rejects words missing from the provided dictionary', () => {
+    const state = makeState([makeTile('a', 'A'), makeTile('b', 'B')])
+
+    expect(analyzeMove(state, [
+      { row: 7, col: 6, rackIndex: 0 },
+      { row: 7, col: 7, rackIndex: 1 },
+    ], { dictionary: new Set(['CD']) })).toMatchObject({
+      ok: false,
+      code: 'UNKNOWN_WORD',
+      invalidWords: ['AB'],
+    })
+  })
+
   it('rejects a first word that misses the center or contains only one letter', () => {
     const state = makeState([makeTile('a', 'A'), makeTile('b', 'B')])
 

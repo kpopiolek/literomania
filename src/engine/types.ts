@@ -57,10 +57,11 @@ export type MoveErrorCode =
   | 'FIRST_MOVE_MUST_COVER_CENTER'
   | 'FIRST_MOVE_TOO_SHORT'
   | 'NOT_CONNECTED'
+  | 'UNKNOWN_WORD'
 
 export type MoveAnalysisResult =
   | { ok: true; proposal: MoveProposal }
-  | { ok: false; code: MoveErrorCode; message: string }
+  | { ok: false; code: MoveErrorCode; message: string; invalidWords?: string[] }
 
 export type Bonus = '2L' | '3L' | '2W' | '3W'
 
