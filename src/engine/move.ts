@@ -133,7 +133,7 @@ export function analyzeMove(
       placement.rackIndex < 0 ||
       placement.rackIndex >= currentPlayer.rack.length
     ) {
-      return failure('INVALID_RACK_INDEX', 'Indeks stojaka musi być liczbą od 0 do 13.')
+      return failure('INVALID_RACK_INDEX', 'Indeks stojaka musi być liczbą od 0 do 15.')
     }
     if (rackIndexes.has(placement.rackIndex)) {
       return failure('DUPLICATE_RACK_INDEX', 'Nie można użyć tego samego slotu stojaka dwa razy.')

@@ -29,6 +29,25 @@ function placeExistingTile(
 }
 
 describe('move analysis', () => {
+  it('accepts rack index 15 and rejects rack index 16', () => {
+    const state = makeState([makeTile('a', 'A')])
+    state.players[0].rack[15] = makeTile('b', 'B')
+
+    expect(analyzeMove(state, [
+      { row: 7, col: 7, rackIndex: 15 },
+    ])).toMatchObject({
+      ok: false,
+      code: 'FIRST_MOVE_TOO_SHORT',
+    })
+    expect(analyzeMove(state, [
+      { row: 7, col: 7, rackIndex: 16 },
+    ])).toMatchObject({
+      ok: false,
+      code: 'INVALID_RACK_INDEX',
+      message: 'Indeks stojaka musi być liczbą od 0 do 15.',
+    })
+  })
+
   it('accepts a first word through the center and applies its double-word bonus', () => {
     const state = makeState([makeTile('a', 'A'), makeTile('b', 'B')])
     const result = analyzeMove(state, [

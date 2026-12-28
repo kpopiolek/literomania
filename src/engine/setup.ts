@@ -1,6 +1,5 @@
 import { createEmptyBoard, createEmptyRack } from './config.ts'
-import { createShuffledTileBag } from './bag.ts'
-import { refillRack } from './rack.ts'
+import { createShuffledTileBag, drawTiles } from './bag.ts'
 import type { GameState, Player } from './types.ts'
 
 export function createInitialGameState(
@@ -9,13 +8,17 @@ export function createInitialGameState(
 ): GameState {
   let bag = createShuffledTileBag(rng)
   const players: Player[] = playerNames.map((name, index) => {
-    const result = refillRack(createEmptyRack(), bag)
-    bag = result.remainingBag
+    const { drawn, remainingBag } = drawTiles(bag, 14)
+    bag = remainingBag
+    const rack = createEmptyRack()
+    drawn.forEach((tile, tileIndex) => {
+      rack[tileIndex < 7 ? tileIndex : tileIndex + 1] = tile
+    })
 
     return {
       id: `player-${index + 1}`,
       name,
-      rack: result.rack,
+      rack,
       score: 0,
     }
   })

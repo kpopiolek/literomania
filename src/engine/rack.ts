@@ -1,4 +1,4 @@
-import { createEmptyRack } from './config.ts'
+import { MAX_RACK_TILES, createEmptyRack } from './config.ts'
 import { drawTiles, shuffleBag } from './bag.ts'
 import type { Rack, Tile } from './types.ts'
 
@@ -11,7 +11,12 @@ export function refillRack(
     if (tile === null) slots.push(index)
     return slots
   }, [])
-  const { drawn, remainingBag } = drawTiles(bag, emptySlots.length)
+  const occupiedCount = nextRack.reduce(
+    (count, tile) => count + (tile === null ? 0 : 1),
+    0,
+  )
+  const missingCount = Math.max(0, MAX_RACK_TILES - occupiedCount)
+  const { drawn, remainingBag } = drawTiles(bag, missingCount)
 
   drawn.forEach((tile, index) => {
     nextRack[emptySlots[index]] = tile
@@ -29,7 +34,7 @@ export function swapRackSlots(rack: Rack, fromIndex: number, toIndex: number): R
     toIndex < 0 ||
     toIndex >= rack.length
   ) {
-    throw new RangeError('Rack slot index must be an integer from 0 to 13')
+    throw new RangeError('Rack slot index must be an integer from 0 to 15')
   }
 
   const nextRack = [...rack] as Rack

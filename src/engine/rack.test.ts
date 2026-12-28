@@ -15,13 +15,13 @@ describe('rack operations', () => {
 
     const result = refillRack(rack, bag)
 
-    expect(result.rack).toHaveLength(14)
+    expect(result.rack).toHaveLength(16)
     expect(result.rack[1]).toBe(tiles[0])
     expect(result.rack[5]).toBe(tiles[1])
     expect(result.rack.filter((tile) => tile !== null)).toHaveLength(6)
     expect(result.rack[0]).toBe(bag[0])
     expect(result.rack[2]).toBe(bag[1])
-    expect(result.rack.slice(6).every((tile) => tile === null)).toBe(true)
+    expect(result.rack.filter((tile) => tile === null)).toHaveLength(10)
     expect(result.remainingBag).toEqual([])
     expect(rack).toEqual(originalRack)
     expect(bag).toEqual(originalBag)
@@ -42,6 +42,19 @@ describe('rack operations', () => {
     expect(swapRackSlots(rack, 2, 8)[2]).toBe(second)
   })
 
+  it('draws only to the 14-tile hand limit', () => {
+    const rack = createEmptyRack()
+    const tiles = createTileBag()
+    rack[0] = tiles[0]
+    rack[1] = tiles[1]
+    rack[2] = tiles[2]
+
+    const result = refillRack(rack, tiles.slice(3, 20))
+
+    expect(result.rack.filter((tile) => tile !== null)).toHaveLength(14)
+    expect(result.remainingBag).toHaveLength(6)
+  })
+
   it('shuffles occupied tiles while preserving empty slot positions', () => {
     const rack: Rack = createEmptyRack()
     const tiles = createTileBag().slice(0, 3)
@@ -52,7 +65,7 @@ describe('rack operations', () => {
 
     const shuffled = shuffleRack(rack, () => 0)
 
-    expect(shuffled).toHaveLength(14)
+    expect(shuffled).toHaveLength(16)
     expect(shuffled.map((tile) => tile === null)).toEqual(
       rack.map((tile) => tile === null),
     )
@@ -67,6 +80,6 @@ describe('rack operations', () => {
   it('rejects indices outside the fixed rack', () => {
     const rack = createEmptyRack()
     expect(() => swapRackSlots(rack, -1, 0)).toThrow(RangeError)
-    expect(() => swapRackSlots(rack, 0, 14)).toThrow(RangeError)
+    expect(() => swapRackSlots(rack, 0, 16)).toThrow(RangeError)
   })
 })

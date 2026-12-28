@@ -3,6 +3,8 @@ import type { Bonus, Board, Coordinate, Rack, Tile } from './types.ts'
 export const BOARD_SIZE = 15
 export const START_POSITION: Coordinate = { row: 7, col: 7 }
 export const STARTING_POSITION = START_POSITION
+export const RACK_SIZE = 16
+export const MAX_RACK_TILES = 14
 
 const tripleWordPositions: ReadonlyArray<readonly [number, number]> = [
   [0, 0], [0, 7], [0, 14],
@@ -66,7 +68,7 @@ export function createEmptyBoard(): Board {
 }
 
 export function createEmptyRack(): Rack {
-  return Array(14).fill(null) as Rack
+  return Array(RACK_SIZE).fill(null) as Rack
 }
 
 export interface TileDistributionEntry {

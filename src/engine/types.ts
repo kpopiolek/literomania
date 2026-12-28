@@ -86,6 +86,8 @@ export type Rack = [
   Tile | null,
   Tile | null,
   Tile | null,
+  Tile | null,
+  Tile | null,
 ]
 
 export interface Player {

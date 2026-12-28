@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   BOARD_CONFIG,
   BOARD_SIZE,
+  MAX_RACK_TILES,
   POLISH_TILE_DISTRIBUTION,
+  RACK_SIZE,
   createEmptyBoard,
+  createEmptyRack,
   createTileBag,
 } from './config.ts'
 
@@ -14,6 +17,14 @@ describe('engine configuration', () => {
     expect(board).toHaveLength(15)
     expect(board.every((row) => row.length === 15)).toBe(true)
     expect(BOARD_SIZE).toBe(15)
+  })
+
+  it('creates a 16-slot rack with a 14-tile hand limit', () => {
+    const rack = createEmptyRack()
+
+    expect(RACK_SIZE).toBe(16)
+    expect(MAX_RACK_TILES).toBe(14)
+    expect(rack).toHaveLength(16)
   })
 
   it('places premium squares symmetrically', () => {
