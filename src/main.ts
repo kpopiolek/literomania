@@ -457,7 +457,7 @@ function runBotTurn(): void {
 
   window.setTimeout(() => {
     void findBotMove(turnState, {
-      dictionary: commonDictionary ?? { has: () => false },
+      dictionary: commonDictionary ?? new Set<string>(),
       strategy: 'casual',
     }).then((result) => {
       if (requestId !== botTurnRequestId || gameState !== turnState) return
@@ -511,14 +511,14 @@ async function showHint(): Promise<void> {
     render()
     return
   }
-  if (!dictionary) {
+  if (!commonDictionary) {
     hintStatus = 'Słownik jest niedostępny — nie można obliczyć podpowiedzi.'
     render()
     return
   }
 
   const turnState = gameState
-  const activeDictionary = dictionary
+  const activeDictionary = commonDictionary
   hintBusy = true
   hintStatus = 'Szukam podpowiedzi…'
   render()

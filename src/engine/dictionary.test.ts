@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   createModeAwareDictionary,
   createValidationDictionary,
+  getWordTrie,
   parseDictionary,
 } from './dictionary.ts'
 
@@ -35,5 +36,17 @@ describe('dictionary parsing', () => {
     expect(dictionary.has('KOT')).toBe(true)
     expect(dictionary.has('CHOLERA')).toBe(true)
     expect(dictionary.has('BRAK')).toBe(false)
+  })
+
+  it('caches a trie and rebuilds it when the source set changes size', () => {
+    const words = parseDictionary('KOT\nPIES')
+    const trie = getWordTrie(words)
+
+    expect(getWordTrie(words)).toBe(trie)
+    words.add('DOM')
+    expect(getWordTrie(words)).not.toBe(trie)
+    expect(getWordTrie(words).children.get('D')?.terminal).toBe(false)
+    expect(getWordTrie(words).children.get('D')?.children.get('O')?.children.get('M')?.terminal)
+      .toBe(true)
   })
 })

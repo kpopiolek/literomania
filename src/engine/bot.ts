@@ -1,5 +1,9 @@
 import { BOARD_SIZE } from './config.ts'
-import type { WordDictionary } from './dictionary.ts'
+import {
+  getWordTrie,
+  type IterableWordDictionary,
+  type TrieNode,
+} from './dictionary.ts'
 import { analyzeMove } from './move.ts'
 import type {
   Coordinate,
@@ -12,7 +16,7 @@ import type {
 export type BotStrategy = 'casual' | 'strong'
 
 export interface BotOptions {
-  dictionary: WordDictionary
+  dictionary: IterableWordDictionary
   strategy?: BotStrategy
   timeBudgetMs?: number
   maxCandidates?: number
@@ -43,8 +47,27 @@ const MAX_BUDGET_MS = 1000
 const MAX_CANDIDATES = 12000
 const YIELD_EVERY = 128
 
+type Direction = 'horizontal' | 'vertical'
+
 function getNow(): number {
   return performance.now()
+}
+
+function coordinateAt(direction: Direction, lane: number, index: number): Coordinate {
+  return direction === 'horizontal'
+    ? { row: lane, col: index }
+    : { row: index, col: lane }
+}
+
+function getTile(
+  state: GameState,
+  coordinate: Coordinate,
+): GameState['board'][number][number]['tile'] {
+  return state.board[coordinate.row][coordinate.col].tile
+}
+
+function getTrieChild(node: TrieNode, letter: string): TrieNode | undefined {
+  return node.children.get(letter)
 }
 
 function makeSearchState(
@@ -64,37 +87,124 @@ function makeSearchState(
   return { ...state, players }
 }
 
-function getStartCoordinates(
-  board: GameState['board'],
-  maxDistance: number,
-): Coordinate[] {
-  const occupied: Coordinate[] = []
+function getAnchors(state: GameState): Set<string> {
+  const anchors = new Set<string>()
+  let hasTiles = false
   for (let row = 0; row < BOARD_SIZE; row += 1) {
     for (let col = 0; col < BOARD_SIZE; col += 1) {
-      if (board[row][col].tile !== null) occupied.push({ row, col })
+      if (state.board[row][col].tile) {
+        hasTiles = true
+        continue
+      }
+      const adjacentTiles = [
+        { row: row - 1, col },
+        { row: row + 1, col },
+        { row, col: col - 1 },
+        { row, col: col + 1 },
+      ].some(({ row: adjacentRow, col: adjacentCol }) =>
+        adjacentRow >= 0 &&
+        adjacentRow < BOARD_SIZE &&
+        adjacentCol >= 0 &&
+        adjacentCol < BOARD_SIZE &&
+        state.board[adjacentRow][adjacentCol].tile !== null,
+      )
+      if (adjacentTiles) anchors.add(`${row}:${col}`)
     }
   }
-  if (occupied.length === 0) return [{ row: 7, col: 7 }]
-  const anchors = occupied
-  const coordinates = Array.from({ length: BOARD_SIZE * BOARD_SIZE }, (_, index) => ({
-    row: Math.floor(index / BOARD_SIZE),
-    col: index % BOARD_SIZE,
-  }))
-  const nearbyCoordinates = coordinates.filter((coordinate) =>
-    Math.min(...anchors.map((anchor) =>
-      Math.abs(coordinate.row - anchor.row) + Math.abs(coordinate.col - anchor.col),
-    )) <= maxDistance,
-  )
+  if (!hasTiles) anchors.add('7:7')
+  return anchors
+}
 
-  return nearbyCoordinates.sort((left, right) => {
-    const leftDistance = Math.min(...anchors.map((anchor) =>
-      Math.abs(left.row - anchor.row) + Math.abs(left.col - anchor.col),
-    ))
-    const rightDistance = Math.min(...anchors.map((anchor) =>
-      Math.abs(right.row - anchor.row) + Math.abs(right.col - anchor.col),
-    ))
-    return leftDistance - rightDistance
-  })
+function makeCrossChecks(
+  state: GameState,
+  trie: TrieNode,
+): Record<Direction, Set<string>[][]> {
+  function allowedLetters(prefix: string[], suffix: string[]): Set<string> {
+    if (prefix.length === 0 && suffix.length === 0) {
+      return new Set(POLISH_LETTERS)
+    }
+    return new Set(POLISH_LETTERS.filter((letter) => {
+      let node: TrieNode | undefined = trie
+      for (const character of [...prefix, letter, ...suffix]) {
+        node = node && getTrieChild(node, character)
+        if (!node) return false
+      }
+      return node.terminal
+    }))
+  }
+
+  const horizontal: Set<string>[][] = []
+  const vertical: Set<string>[][] = []
+  for (let row = 0; row < BOARD_SIZE; row += 1) {
+    horizontal[row] = []
+    vertical[row] = []
+    for (let col = 0; col < BOARD_SIZE; col += 1) {
+      if (state.board[row][col].tile !== null) {
+        horizontal[row][col] = new Set()
+        vertical[row][col] = new Set()
+        continue
+      }
+
+      const verticalBefore: string[] = []
+      let index = 1
+      while (row - index >= 0) {
+        const neighbor = state.board[row - index][col].tile
+        if (!neighbor) break
+        verticalBefore.unshift(neighbor.letter)
+        index += 1
+      }
+      const verticalAfter: string[] = []
+      index = 1
+      while (row + index < BOARD_SIZE) {
+        const neighbor = state.board[row + index][col].tile
+        if (!neighbor) break
+        verticalAfter.push(neighbor.letter)
+        index += 1
+      }
+
+      const horizontalBefore: string[] = []
+      index = 1
+      while (col - index >= 0) {
+        const neighbor = state.board[row][col - index].tile
+        if (!neighbor) break
+        horizontalBefore.unshift(neighbor.letter)
+        index += 1
+      }
+      const horizontalAfter: string[] = []
+      index = 1
+      while (col + index < BOARD_SIZE) {
+        const neighbor = state.board[row][col + index].tile
+        if (!neighbor) break
+        horizontalAfter.push(neighbor.letter)
+        index += 1
+      }
+
+      horizontal[row][col] = allowedLetters(verticalBefore, verticalAfter)
+      vertical[row][col] = allowedLetters(horizontalBefore, horizontalAfter)
+    }
+  }
+  return { horizontal, vertical }
+}
+
+function getCrossCheck(
+  crossChecks: Record<Direction, Set<string>[][]>,
+  direction: Direction,
+  coordinate: Coordinate,
+): Set<string> {
+  return crossChecks[direction][coordinate.row][coordinate.col]
+}
+
+function makeSearchStateKey(
+  placements: readonly TilePlacement[],
+  rack: Rack,
+  blankAssignments: ReadonlyMap<number, string>,
+): string {
+  return placements
+    .map(({ row, col, rackIndex }) =>
+      `${row}:${col}:${rackIndex}:${blankAssignments.get(rackIndex) ?? rack[rackIndex]?.letter ?? ''}`,
+    )
+    .sort()
+    .join('|')
 }
 
 export async function findBotMove(
@@ -116,127 +226,194 @@ export async function findBotMove(
     return { kind: 'pass', reason: 'no-move', candidatesEvaluated: 0 }
   }
 
-  const rackTileCount = currentPlayer.rack.filter((tile) => tile !== null).length
+  const trie = getWordTrie(options.dictionary)
+  const rack = currentPlayer.rack
+  const rackTileCount = rack.filter((tile) => tile !== null).length
+  if (rackTileCount === 0) {
+    return { kind: 'pass', reason: 'no-move', candidatesEvaluated: 0 }
+  }
+
   const deadline = getNow() + Math.min(timeBudgetMs, MAX_BUDGET_MS)
   const candidateLimit = Math.min(maxCandidates, MAX_CANDIDATES)
-  const directions: Coordinate[] = [{ row: 0, col: 1 }, { row: 1, col: 0 }]
+  const anchors = getAnchors(state)
+  const crossChecks = makeCrossChecks(state, trie)
   const seen = new Set<string>()
   let candidatesEvaluated = 0
   let bestProposal: MoveProposal | null = null
   let bestHeuristicScore = Number.NEGATIVE_INFINITY
   let stopReason: 'time-limit' | 'candidate-limit' | null = null
+  let operations = 0
 
-  async function searchLine(
-    row: number,
-    col: number,
-    direction: Coordinate,
+  async function evaluateCandidate(
     placements: TilePlacement[],
-    usedRackIndexes: Set<number>,
     blankAssignments: Map<number, string>,
-    maxPlacements: number,
   ): Promise<void> {
-    if (stopReason) return
+    if (placements.length === 0) return
+    if (!placements.some(({ row, col }) => anchors.has(`${row}:${col}`))) return
+
+    const key = makeSearchStateKey(placements, rack, blankAssignments)
+    if (seen.has(key)) return
+    if (candidatesEvaluated >= candidateLimit) {
+      stopReason = 'candidate-limit'
+      return
+    }
     if (getNow() >= deadline) {
       stopReason = 'time-limit'
       return
     }
-    if (row >= BOARD_SIZE || col >= BOARD_SIZE) return
+    seen.add(key)
+    candidatesEvaluated += 1
+    const result = analyzeMove(
+      makeSearchState(state, blankAssignments),
+      placements,
+      { dictionary: options.dictionary },
+    )
+    if (result.ok) {
+      const shortWordPenalty = state.bag.length > 0
+        ? result.proposal.words.filter(({ word }) => word.length === 2).length * 6
+        : 0
+      const lengthBonus = Math.max(0, placements.length - 3)
+      const heuristicScore = result.proposal.totalScore - shortWordPenalty + lengthBonus
+      if (heuristicScore > bestHeuristicScore) {
+        bestHeuristicScore = heuristicScore
+        bestProposal = result.proposal
+      }
+    }
+    if (candidatesEvaluated % YIELD_EVERY === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
+  }
 
-    const occupiedTile = state.board[row][col].tile
+  async function searchLine(
+    direction: Direction,
+    lane: number,
+    index: number,
+    node: TrieNode,
+    wordLength: number,
+    placements: TilePlacement[],
+    usedRackIndexes: Set<number>,
+    blankAssignments: Map<number, string>,
+  ): Promise<void> {
+    if (stopReason) return
+    operations += 1
+    if (getNow() >= deadline) {
+      stopReason = 'time-limit'
+      return
+    }
+    if (operations % YIELD_EVERY === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      if (getNow() >= deadline) {
+        stopReason = 'time-limit'
+        return
+      }
+    }
+
+    if (index === BOARD_SIZE) {
+      if (node.terminal && wordLength >= 2) {
+        await evaluateCandidate(placements, blankAssignments)
+      }
+      return
+    }
+
+    const coordinate = coordinateAt(direction, lane, index)
+    const occupiedTile = getTile(state, coordinate)
     if (occupiedTile) {
+      const nextNode = getTrieChild(node, occupiedTile.letter)
+      if (!nextNode) return
       await searchLine(
-        row + direction.row,
-        col + direction.col,
         direction,
+        lane,
+        index + 1,
+        nextNode,
+        wordLength + 1,
         placements,
         usedRackIndexes,
         blankAssignments,
-        maxPlacements,
       )
       return
     }
 
-    for (let rackIndex = 0; rackIndex < currentPlayer.rack.length; rackIndex += 1) {
-      const tile = currentPlayer.rack[rackIndex]
+    if (node.terminal && wordLength >= 2) {
+      await evaluateCandidate(placements, blankAssignments)
+    }
+    if (stopReason) return
+
+    const allowedLetters = getCrossCheck(crossChecks, direction, coordinate)
+    for (let rackIndex = 0; rackIndex < rack.length; rackIndex += 1) {
+      const tile = rack[rackIndex]
       if (!tile || usedRackIndexes.has(rackIndex)) continue
+
+      const equivalentEarlierTileAvailable = rack.some((other, otherIndex) =>
+        otherIndex < rackIndex &&
+        other !== null &&
+        !usedRackIndexes.has(otherIndex) &&
+        other.letter === tile.letter &&
+        other.points === tile.points &&
+        other.isBlank === tile.isBlank,
+      )
+      if (equivalentEarlierTileAvailable) continue
+
       const letters = tile.isBlank ? POLISH_LETTERS : [tile.letter]
       for (const letter of letters) {
-        if (stopReason) return
+        if (!allowedLetters.has(letter)) continue
+        const nextNode = getTrieChild(node, letter)
+        if (!nextNode) continue
 
         usedRackIndexes.add(rackIndex)
         if (tile.isBlank) blankAssignments.set(rackIndex, letter)
-        placements.push({ row, col, rackIndex })
-
-        const key = placements
-          .map(({ row: placedRow, col: placedCol, rackIndex: placedRackIndex }) =>
-            `${placedRow}:${placedCol}:${placedRackIndex}:${blankAssignments.get(placedRackIndex) ?? ''}`,
-          )
-          .sort()
-          .join('|')
-        if (!seen.has(key)) {
-          if (candidatesEvaluated >= candidateLimit) {
-            stopReason = 'candidate-limit'
-          } else if (getNow() >= deadline) {
-            stopReason = 'time-limit'
-          } else {
-            seen.add(key)
-            candidatesEvaluated += 1
-            const result = analyzeMove(
-              makeSearchState(state, blankAssignments),
-              placements,
-              { dictionary: options.dictionary },
-            )
-            if (result.ok) {
-              const shortWordPenalty = state.bag.length > 0
-                ? result.proposal.words.filter(({ word }) => word.length === 2).length * 6
-                : 0
-              const heuristicScore = result.proposal.totalScore - shortWordPenalty
-              if (heuristicScore > bestHeuristicScore) {
-                bestHeuristicScore = heuristicScore
-                bestProposal = result.proposal
-              }
-            }
-            if (candidatesEvaluated % YIELD_EVERY === 0) {
-              await new Promise<void>((resolve) => setTimeout(resolve, 0))
-            }
-          }
-        }
-
-        if (!stopReason && placements.length < maxPlacements) {
-          await searchLine(
-            row + direction.row,
-            col + direction.col,
-            direction,
-            placements,
-            usedRackIndexes,
-            blankAssignments,
-            maxPlacements,
-          )
-        }
-
+        placements.push({ ...coordinate, rackIndex })
+        await searchLine(
+          direction,
+          lane,
+          index + 1,
+          nextNode,
+          wordLength + 1,
+          placements,
+          usedRackIndexes,
+          blankAssignments,
+        )
         placements.pop()
         usedRackIndexes.delete(rackIndex)
         if (tile.isBlank) blankAssignments.delete(rackIndex)
+        if (stopReason) return
       }
     }
   }
 
-  for (let maxPlacements = 1; maxPlacements <= rackTileCount; maxPlacements += 1) {
-    const starts = getStartCoordinates(state.board, maxPlacements)
-    for (const start of starts) {
-      for (const direction of directions) {
+  for (const direction of ['horizontal', 'vertical'] as const) {
+    for (let lane = 0; lane < BOARD_SIZE && !stopReason; lane += 1) {
+      for (let startIndex = 0; startIndex < BOARD_SIZE; startIndex += 1) {
+        if (startIndex > 0 && getTile(state, coordinateAt(direction, lane, startIndex - 1))) {
+          continue
+        }
+        let hasReachableAnchor = false
+        let emptySquaresToAnchor = 0
+        for (let anchorIndex = startIndex; anchorIndex < BOARD_SIZE; anchorIndex += 1) {
+          if (!getTile(state, coordinateAt(direction, lane, anchorIndex))) {
+            emptySquaresToAnchor += 1
+          }
+          const coordinate = coordinateAt(direction, lane, anchorIndex)
+          if (
+            anchors.has(`${coordinate.row}:${coordinate.col}`) &&
+            emptySquaresToAnchor <= rackTileCount
+          ) {
+            hasReachableAnchor = true
+            break
+          }
+        }
+        if (!hasReachableAnchor) continue
+
         await searchLine(
-          start.row,
-          start.col,
           direction,
+          lane,
+          startIndex,
+          trie,
+          0,
           [],
           new Set(),
           new Map(),
-          maxPlacements,
         )
-        if (stopReason) break
       }
-      if (stopReason) break
     }
     if (stopReason) break
   }

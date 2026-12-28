@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { findBotMove } from './bot.ts'
 import { createEmptyRack } from './config.ts'
+import { commitMove, passTurn } from './move.ts'
 import { createInitialGameState } from './setup.ts'
 import type { GameState, Tile } from './types.ts'
 
@@ -104,7 +105,7 @@ describe('bot move search', () => {
   it('does not penalize two-letter words after the bag is empty', async () => {
     const state = makeState([
       makeTile('a', 'A', 2),
-      makeTile('b', 'B'),
+      makeTile('b', 'B', 2),
       makeTile('c', 'C'),
       makeTile('d', 'D'),
       makeTile('e', 'E'),
@@ -140,6 +141,67 @@ describe('bot move search', () => {
     expect(result.kind).toBe('move')
     if (result.kind !== 'move') return
     expect(result.proposal.words.map(({ word }) => word)).toContain('HÓJ')
+  })
+
+  it('searches a crowded board with a full rack without timing out', async () => {
+    const state = makeState(
+      Array.from({ length: 14 }, (_, index) => makeTile(`rack-${index}`, 'A')),
+    )
+    for (let row = 5; row <= 9; row += 1) {
+      for (let col = 5; col <= 9; col += 1) {
+        state.board[row][col].tile = makeTile(`board-${row}-${col}`, 'A')
+      }
+    }
+    const dictionary = new Set(
+      Array.from({ length: 14 }, (_, index) => 'A'.repeat(index + 2)),
+    )
+    const result = await findBotMove(state, {
+      dictionary,
+      strategy: 'strong',
+      timeBudgetMs: 1000,
+    })
+
+    expect(result.kind).toBe('move')
+    if (result.kind !== 'move') return
+    expect(result.proposal.words.some(({ word }) => word.length >= 4)).toBe(true)
+  })
+
+  it('keeps finding long moves in a twelve-turn bot-versus-pass game', async () => {
+    const state = createInitialGameState(['Bot', 'Pass'], () => 0)
+    const makeRack = (prefix: string) => {
+      const rack = createEmptyRack()
+      for (let index = 0; index < 14; index += 1) {
+        const rackIndex = index < 7 ? index : index + 1
+        rack[rackIndex] = makeTile(`${prefix}-${index}`, 'A')
+      }
+      return rack
+    }
+    state.players[0].rack = makeRack('bot')
+    state.players[1].rack = makeRack('pass')
+    state.bag = Array.from({ length: 200 }, (_, index) => makeTile(`bag-${index}`, 'A'))
+    const dictionary = new Set(
+      Array.from({ length: 14 }, (_, index) => 'A'.repeat(index + 2)),
+    )
+    let game = state
+
+    for (let turn = 0; turn < 12; turn += 1) {
+      if (game.currentPlayerIndex === 0) {
+        const result = await findBotMove(game, {
+          dictionary,
+          strategy: 'strong',
+          timeBudgetMs: 1000,
+        })
+        expect(result.kind).toBe('move')
+        if (result.kind !== 'move') return
+        expect(result.proposal.words.some(({ word }) => word.length >= 4)).toBe(true)
+        game = commitMove(game, result.proposal)
+      } else {
+        game = passTurn(game)
+      }
+    }
+
+    expect(game.history.filter(({ kind }) => kind === 'move')).toHaveLength(6)
+    expect(game.history.filter(({ kind }) => kind === 'pass')).toHaveLength(6)
   })
 
   it('respects the candidate limit and can play a blank as a zero-point letter', async () => {
