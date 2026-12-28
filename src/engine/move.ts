@@ -1,0 +1,263 @@
+import { BOARD_SIZE, START_POSITION } from './config.ts'
+import { refillRack } from './rack.ts'
+import type {
+  Board,
+  Coordinate,
+  GameState,
+  MoveAnalysisResult,
+  MoveErrorCode,
+  MoveProposal,
+  ScoredWord,
+  Tile,
+  TilePlacement,
+} from './types.ts'
+
+type PlacedTile = TilePlacement & { tile: Tile }
+type Direction = Coordinate
+
+const horizontal: Direction = { row: 0, col: 1 }
+const vertical: Direction = { row: 1, col: 0 }
+
+function failure(code: MoveErrorCode, message: string): MoveAnalysisResult {
+  return { ok: false, code, message }
+}
+
+function isInBounds({ row, col }: Coordinate): boolean {
+  return (
+    Number.isInteger(row) &&
+    Number.isInteger(col) &&
+    row >= 0 &&
+    row < BOARD_SIZE &&
+    col >= 0 &&
+    col < BOARD_SIZE
+  )
+}
+
+function coordinateKey({ row, col }: Coordinate): string {
+  return `${row}:${col}`
+}
+
+function getWordCells(
+  board: Board,
+  placements: ReadonlyMap<string, PlacedTile>,
+  start: Coordinate,
+  direction: Direction,
+): Coordinate[] {
+  const hasTile = (coordinate: Coordinate) =>
+    placements.has(coordinateKey(coordinate)) ||
+    board[coordinate.row][coordinate.col].tile !== null
+
+  let first = { row: start.row, col: start.col }
+  while (true) {
+    const previous = {
+      row: first.row - direction.row,
+      col: first.col - direction.col,
+    }
+    if (!isInBounds(previous) || !hasTile(previous)) break
+    first = previous
+  }
+
+  const cells: Coordinate[] = []
+  let current = first
+  while (isInBounds(current) && hasTile(current)) {
+    cells.push(current)
+    current = {
+      row: current.row + direction.row,
+      col: current.col + direction.col,
+    }
+  }
+  return cells
+}
+
+function getTileAt(
+  board: Board,
+  placements: ReadonlyMap<string, PlacedTile>,
+  coordinate: Coordinate,
+): Tile {
+  const newlyPlaced = placements.get(coordinateKey(coordinate))
+  const tile = newlyPlaced?.tile ?? board[coordinate.row][coordinate.col].tile
+  if (tile === null || tile === undefined) {
+    throw new Error('Expected a tile in the scored word')
+  }
+  return tile
+}
+
+function scoreWord(
+  board: Board,
+  placements: ReadonlyMap<string, PlacedTile>,
+  cells: Coordinate[],
+): ScoredWord {
+  let letterTotal = 0
+  let wordMultiplier = 1
+  let word = ''
+
+  for (const cell of cells) {
+    const tile = getTileAt(board, placements, cell)
+    word += tile.letter
+    const placed = placements.has(coordinateKey(cell))
+    const bonus = placed ? board[cell.row][cell.col].bonus : null
+
+    if (bonus === '2L') letterTotal += tile.points * 2
+    else if (bonus === '3L') letterTotal += tile.points * 3
+    else letterTotal += tile.points
+
+    if (bonus === '2W') wordMultiplier *= 2
+    else if (bonus === '3W') wordMultiplier *= 3
+  }
+
+  return { word, score: letterTotal * wordMultiplier, cells }
+}
+
+export function analyzeMove(
+  state: GameState,
+  placements: TilePlacement[],
+): MoveAnalysisResult {
+  if (placements.length === 0) {
+    return failure('EMPTY_MOVE', 'Połóż co najmniej jedną płytkę.')
+  }
+
+  const currentPlayer = state.players[state.currentPlayerIndex]
+  if (!currentPlayer) {
+    return failure('INVALID_RACK_INDEX', 'Nie znaleziono aktualnego gracza.')
+  }
+
+  const rackIndexes = new Set<number>()
+  const positionKeys = new Set<string>()
+  const placedTiles: PlacedTile[] = []
+
+  for (const placement of placements) {
+    if (
+      !Number.isInteger(placement.rackIndex) ||
+      placement.rackIndex < 0 ||
+      placement.rackIndex >= currentPlayer.rack.length
+    ) {
+      return failure('INVALID_RACK_INDEX', 'Indeks stojaka musi być liczbą od 0 do 13.')
+    }
+    if (rackIndexes.has(placement.rackIndex)) {
+      return failure('DUPLICATE_RACK_INDEX', 'Nie można użyć tego samego slotu stojaka dwa razy.')
+    }
+    rackIndexes.add(placement.rackIndex)
+
+    const tile = currentPlayer.rack[placement.rackIndex]
+    if (!tile) {
+      return failure('EMPTY_RACK_SLOT', 'Wybrany slot stojaka jest pusty.')
+    }
+
+    if (!isInBounds(placement)) {
+      return failure('OUT_OF_BOUNDS', 'Płytka musi znaleźć się na planszy.')
+    }
+
+    const key = coordinateKey(placement)
+    if (positionKeys.has(key)) {
+      return failure('DUPLICATE_POSITION', 'Nie można położyć dwóch płytek na tym samym polu.')
+    }
+    positionKeys.add(key)
+
+    if (state.board[placement.row][placement.col].tile !== null) {
+      return failure('OCCUPIED_SQUARE', 'Wybrane pole jest już zajęte.')
+    }
+
+    placedTiles.push({ ...placement, tile })
+  }
+
+  const sameRow = placedTiles.every(({ row }) => row === placedTiles[0].row)
+  const sameColumn = placedTiles.every(({ col }) => col === placedTiles[0].col)
+  if (!sameRow && !sameColumn) {
+    return failure('NOT_IN_LINE', 'Wszystkie płytki muszą leżeć w jednym wierszu lub kolumnie.')
+  }
+
+  const direction = sameColumn ? vertical : horizontal
+  const tileMap = new Map(placedTiles.map((placement) => [
+    coordinateKey(placement),
+    placement,
+  ]))
+  const firstInLine = placedTiles.reduce((first, placement) =>
+    placement.row * direction.row + placement.col * direction.col <
+    first.row * direction.row + first.col * direction.col
+      ? placement
+      : first,
+  )
+  const mainCells = getWordCells(state.board, tileMap, firstInLine, direction)
+  if (!placedTiles.every(({ row, col }) => mainCells.some((cell) => cell.row === row && cell.col === col))) {
+    return failure('GAP_IN_WORD', 'Płytki muszą tworzyć ciągły wyraz bez pustych pól.')
+  }
+
+  const boardIsEmpty = state.board.every((row) =>
+    row.every((square) => square.tile === null),
+  )
+  if (boardIsEmpty) {
+    if (!placedTiles.some(({ row, col }) => row === START_POSITION.row && col === START_POSITION.col)) {
+      return failure('FIRST_MOVE_MUST_COVER_CENTER', 'Pierwszy ruch musi przechodzić przez pole startowe.')
+    }
+    if (mainCells.length < 2) {
+      return failure('FIRST_MOVE_TOO_SHORT', 'Pierwszy ruch musi utworzyć wyraz z co najmniej dwóch liter.')
+    }
+  } else {
+    const touchesExisting = placedTiles.some(({ row, col }) =>
+      [
+        { row: row - 1, col },
+        { row: row + 1, col },
+        { row, col: col - 1 },
+        { row, col: col + 1 },
+      ].some(({ row: neighborRow, col: neighborCol }) =>
+        isInBounds({ row: neighborRow, col: neighborCol }) &&
+        state.board[neighborRow][neighborCol].tile !== null,
+      ),
+    )
+    if (!touchesExisting) {
+      return failure('NOT_CONNECTED', 'Nowa płytka musi stykać się z istniejącą płytką.')
+    }
+  }
+
+  const words: ScoredWord[] = []
+  if (mainCells.length >= 2) {
+    words.push(scoreWord(state.board, tileMap, mainCells))
+  }
+
+  const crossDirection = direction === horizontal ? vertical : horizontal
+  for (const placement of placedTiles) {
+    const cells = getWordCells(state.board, tileMap, placement, crossDirection)
+    if (cells.length >= 2) {
+      const key = cells.map(coordinateKey).join('|')
+      if (!words.some((existing) => existing.cells.map(coordinateKey).join('|') === key)) {
+        words.push(scoreWord(state.board, tileMap, cells))
+      }
+    }
+  }
+
+  const proposal: MoveProposal = {
+    placements: placedTiles,
+    words,
+    totalScore: words.reduce((total, word) => total + word.score, 0),
+  }
+  return { ok: true, proposal }
+}
+
+export function commitMove(state: GameState, proposal: MoveProposal): GameState {
+  const board = state.board.map((row) => row.map((square) => ({ ...square })))
+  const rack = [...state.players[state.currentPlayerIndex].rack] as typeof state.players[number]['rack']
+
+  for (const placement of proposal.placements) {
+    board[placement.row][placement.col] = {
+      ...board[placement.row][placement.col],
+      tile: placement.tile,
+    }
+    rack[placement.rackIndex] = null
+  }
+
+  const { rack: refilledRack, remainingBag } = refillRack(rack, state.bag)
+  const players = state.players.map((player, index) =>
+    index === state.currentPlayerIndex
+      ? { ...player, rack: refilledRack, score: player.score + proposal.totalScore }
+      : player,
+  )
+
+  return {
+    ...state,
+    board,
+    bag: remainingBag,
+    players,
+    currentPlayerIndex: (state.currentPlayerIndex + 1) % state.players.length,
+    turn: state.turn + 1,
+  }
+}

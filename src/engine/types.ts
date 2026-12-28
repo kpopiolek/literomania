@@ -12,6 +12,40 @@ export type Coordinate = {
   col: number
 }
 
+export interface TilePlacement extends Coordinate {
+  rackIndex: number
+}
+
+export interface ScoredWord {
+  word: string
+  score: number
+  cells: Coordinate[]
+}
+
+export interface MoveProposal {
+  placements: Array<TilePlacement & { tile: Tile }>
+  words: ScoredWord[]
+  totalScore: number
+}
+
+export type MoveErrorCode =
+  | 'EMPTY_MOVE'
+  | 'INVALID_RACK_INDEX'
+  | 'EMPTY_RACK_SLOT'
+  | 'DUPLICATE_RACK_INDEX'
+  | 'OUT_OF_BOUNDS'
+  | 'DUPLICATE_POSITION'
+  | 'OCCUPIED_SQUARE'
+  | 'NOT_IN_LINE'
+  | 'GAP_IN_WORD'
+  | 'FIRST_MOVE_MUST_COVER_CENTER'
+  | 'FIRST_MOVE_TOO_SHORT'
+  | 'NOT_CONNECTED'
+
+export type MoveAnalysisResult =
+  | { ok: true; proposal: MoveProposal }
+  | { ok: false; code: MoveErrorCode; message: string }
+
 export type Bonus = '2L' | '3L' | '2W' | '3W'
 
 export interface BoardSquare {
