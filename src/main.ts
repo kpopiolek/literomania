@@ -114,6 +114,9 @@ function readThemePreference(): ThemePreference {
 const restoredSave = readGameSave()
 let gameMode: GameMode = restoredSave?.gameMode ?? 'solo'
 let botDifficulty: BotDifficulty = restoredSave?.botDifficulty ?? 'Regularny'
+let newGameMode: GameMode = gameMode
+let newGameDifficulty: BotDifficulty = botDifficulty
+let currentView: 'lobby' | 'game' = 'lobby'
 function createGameState(mode: GameMode): GameState {
   return createInitialGameState(mode === 'solo' ? ['Gracz', 'Bot'] : ['Gracz 1', 'Gracz 2'])
 }
@@ -238,6 +241,29 @@ function resetGame(mode: GameMode = gameMode): void {
   boardCursor = null
   boardScale = 1
   persistGameState()
+  render()
+  runBotTurn()
+}
+
+function resumeGame(save: GameSave): void {
+  gameMode = save.gameMode
+  botDifficulty = save.botDifficulty
+  gameState = save.gameState
+  lastMove = save.lastMove
+  currentView = 'game'
+  botTurnRequestId += 1
+  botThinking = false
+  botStatus = ''
+  pendingMoveApproval = null
+  validationStatus = ''
+  clearHint()
+  draftPlacements = []
+  draftStartCursor = null
+  selectedTileId = null
+  exchangeMode = false
+  exchangeIndexes = []
+  boardCursor = null
+  boardScale = 1
   render()
   runBotTurn()
 }
@@ -414,7 +440,113 @@ function applyTheme(): void {
   if (themeColor) themeColor.content = isDarkTheme() ? '#0d1520' : '#f4f6f8'
 }
 
+function renderLobby(openNewGame = false): void {
+  const activeSave = readGameSave()
+  const dialogWasOpen = appRoot.querySelector<HTMLDialogElement>('[data-new-game-dialog]')?.open
+  const darkTheme = isDarkTheme()
+  appRoot.classList.add('lobby-app')
+  applyTheme()
+  appRoot.innerHTML = `
+    <header class="lobby-header">
+      <div>
+        <p class="lobby-eyebrow">Polska gra słowna</p>
+        <h1>Literomania</h1>
+      </div>
+      <div class="lobby-header-actions">
+        <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
+      </div>
+    </header>
+
+    <main class="lobby-content">
+      <button type="button" class="button button-primary lobby-new-game" data-action="open-new-game">Nowa gra</button>
+      <section class="lobby-section" aria-labelledby="active-games-title">
+        <div class="lobby-section-heading">
+          <h2 id="active-games-title">Aktywne partie</h2>
+        </div>
+        <ul class="active-game-list">
+          ${activeSave ? `
+            <li class="active-game-card">
+              <div class="active-game-details">
+                <span class="active-game-mode">${activeSave.gameMode === 'solo' ? 'Solo vs Bot' : 'Gra lokalna · 2 graczy'}</span>
+                <span class="active-game-summary">${activeSave.gameState.status === 'finished'
+                  ? 'Partia zakończona'
+                  : `Tura ${activeSave.gameState.turn} · ruch: ${escapeHtml(activeSave.gameState.players[activeSave.gameState.currentPlayerIndex]?.name ?? 'gracza')}`}</span>
+                <span class="active-game-scores">${activeSave.gameState.players.map((player) =>
+                  `${escapeHtml(player.name)} ${player.score}`,
+                ).join(' · ')}</span>
+              </div>
+              <div class="active-game-actions">
+                <button type="button" class="button button-primary" data-action="resume-game">${activeSave.gameState.status === 'finished' ? 'Zobacz' : 'Wznów'}</button>
+                <button type="button" class="button" data-action="discard-game">${activeSave.gameState.status === 'finished' ? 'Usuń' : 'Porzuć'}</button>
+              </div>
+            </li>
+          ` : '<li class="lobby-empty">Nie masz teraz aktywnej gry.</li>'}
+        </ul>
+      </section>
+
+      <section class="lobby-section history-section" aria-labelledby="game-history-title">
+        <div class="lobby-section-heading">
+          <h2 id="game-history-title">Historia partii</h2>
+        </div>
+        <div class="history-placeholder">
+          <span class="history-placeholder-badge">Wkrótce</span>
+          <p>Rozegrane partie pojawią się tutaj.</p>
+        </div>
+      </section>
+    </main>
+
+    <dialog class="new-game-dialog" data-new-game-dialog role="dialog" aria-modal="true" aria-labelledby="new-game-title">
+      <div class="new-game-content">
+        <header class="new-game-header">
+          <h2 id="new-game-title">Nowa gra</h2>
+          <button type="button" class="button button-close" data-action="close-new-game" aria-label="Zamknij">×</button>
+        </header>
+        <div class="new-game-setting" role="group" aria-labelledby="new-game-mode-label">
+          <span id="new-game-mode-label" class="new-game-setting-label">Wybierz tryb gry</span>
+          <div class="new-game-options">
+            <button type="button" class="new-game-option${newGameMode === 'solo' ? ' is-selected' : ''}" data-action="select-new-game-mode" data-mode="solo" aria-pressed="${newGameMode === 'solo'}">
+              <strong>Solo vs Bot</strong>
+              <span>Graj z komputerem</span>
+            </button>
+            <button type="button" class="new-game-option${newGameMode === 'two-player' ? ' is-selected' : ''}" data-action="select-new-game-mode" data-mode="two-player" aria-pressed="${newGameMode === 'two-player'}">
+              <strong>Gra lokalna</strong>
+              <span>Od 2 do 4 graczy</span>
+            </button>
+          </div>
+        </div>
+        <div class="new-game-panels">
+          <label class="new-game-setting new-game-panel" for="new-game-difficulty" aria-hidden="${newGameMode !== 'solo'}">
+            <span class="new-game-setting-label">Poziom trudności bota</span>
+            <select id="new-game-difficulty" class="button new-game-select" data-action="new-game-difficulty" ${newGameMode !== 'solo' ? 'disabled' : ''}>
+              ${BOT_DIFFICULTIES.map((difficulty) =>
+                `<option value="${difficulty}"${newGameDifficulty === difficulty ? ' selected' : ''}>${difficulty}</option>`,
+              ).join('')}
+            </select>
+          </label>
+          <div class="new-game-setting new-game-panel" role="group" aria-labelledby="new-game-player-count-label" aria-hidden="${newGameMode !== 'two-player'}">
+            <span id="new-game-player-count-label" class="new-game-setting-label">Liczba graczy</span>
+            <div class="player-count-options">
+              <button type="button" class="player-count-option is-selected" aria-pressed="true" ${newGameMode !== 'two-player' ? 'disabled' : ''}>2</button>
+              <button type="button" class="player-count-option" disabled aria-label="3 graczy, wkrótce">3<span>wkrótce</span></button>
+              <button type="button" class="player-count-option" disabled aria-label="4 graczy, wkrótce">4<span>wkrótce</span></button>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="button button-primary new-game-start" data-action="start-configured-game">Rozpocznij grę</button>
+      </div>
+    </dialog>
+  `
+  if (openNewGame || dialogWasOpen) {
+    appRoot.querySelector<HTMLDialogElement>('[data-new-game-dialog]')?.showModal()
+  }
+}
+
 function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
+  if (currentView === 'lobby') {
+    renderLobby()
+    return
+  }
+  appRoot.classList.remove('lobby-app')
   const previousViewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
   const previousScroll = previousViewport
     ? { left: previousViewport.scrollLeft, top: previousViewport.scrollTop }
@@ -435,11 +567,12 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   appRoot.innerHTML = `
     <header class="topbar">
       <div class="toolbar-row">
+        <button type="button" class="button button-back" data-action="show-lobby" aria-label="Powrót do ekranu startowego" title="Ekran startowy">←</button>
         <div class="topbar-actions">
           <button type="button" class="button button-help" data-action="help" aria-label="Instrukcja" title="Instrukcja">?</button>
           <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
           <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
-          <select class="button button-mode" data-action="game-mode" aria-label="Tryb gry">
+          <select class="button button-mode" data-action="game-mode" aria-label="Tryb gry" ${hasGameProgress() ? 'disabled' : ''}>
             <option value="two-player"${gameMode === 'two-player' ? ' selected' : ''}>2 graczy</option>
             <option value="solo"${gameMode === 'solo' ? ' selected' : ''}>Solo vs Bot</option>
           </select>
@@ -1303,6 +1436,14 @@ appRoot.addEventListener('pointercancel', (event) => {
 })
 
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    const newGameDialog = appRoot.querySelector<HTMLDialogElement>('[data-new-game-dialog]')
+    if (newGameDialog?.open) {
+      event.preventDefault()
+      newGameDialog.close()
+      return
+    }
+  }
   const target = event.target
   if (
     target instanceof HTMLElement &&
@@ -1350,6 +1491,13 @@ document.addEventListener('keydown', (event) => {
 appRoot.addEventListener('change', (event) => {
   if (!(event.target instanceof HTMLSelectElement)) return
   const select = event.target
+  if (select.dataset.action === 'new-game-difficulty') {
+    const selectedDifficulty = BOT_DIFFICULTIES.find(
+      (difficulty) => difficulty === select.value,
+    )
+    if (selectedDifficulty) newGameDifficulty = selectedDifficulty
+    return
+  }
   if (select.dataset.action === 'bot-difficulty') {
     if (hasGameProgress()) return
     const selectedDifficulty = BOT_DIFFICULTIES.find(
@@ -1363,6 +1511,7 @@ appRoot.addEventListener('change', (event) => {
     return
   }
   if (select.dataset.action === 'game-mode') {
+    if (hasGameProgress()) return
     const selectedMode = select.value
     if (selectedMode === 'two-player' || selectedMode === 'solo') {
       if (selectedMode !== gameMode) resetGame(selectedMode)
@@ -1377,6 +1526,21 @@ appRoot.addEventListener('click', (event) => {
   }
   if (!(event.target instanceof Element)) return
   if (event.target.matches('[data-approval-dialog]')) return
+  if (event.target.matches('[data-new-game-dialog]')) {
+    const dialog = event.target
+    if (dialog instanceof HTMLDialogElement) {
+      const bounds = dialog.getBoundingClientRect()
+      if (
+        event.clientX < bounds.left ||
+        event.clientX > bounds.right ||
+        event.clientY < bounds.top ||
+        event.clientY > bounds.bottom
+      ) {
+        dialog.close()
+      }
+    }
+    return
+  }
   if (event.target.matches('[data-instructions-dialog]')) {
     const dialog = event.target
     if (dialog instanceof HTMLDialogElement) dialog.close()
@@ -1386,6 +1550,68 @@ appRoot.addEventListener('click', (event) => {
   if (!button || !appRoot.contains(button)) return
 
   const action = button.dataset.action
+  if (action === 'open-new-game' || action === 'new-game') {
+    newGameMode = gameMode
+    newGameDifficulty = botDifficulty
+    currentView = 'lobby'
+    renderLobby(true)
+    return
+  }
+  if (action === 'close-new-game') {
+    appRoot.querySelector<HTMLDialogElement>('[data-new-game-dialog]')?.close()
+    return
+  }
+  if (action === 'select-new-game-mode') {
+    const selectedMode = button.dataset.mode
+    if (selectedMode === 'solo' || selectedMode === 'two-player') {
+      newGameMode = selectedMode
+      renderLobby(true)
+    }
+    return
+  }
+  if (action === 'start-configured-game') {
+    const activeSave = readGameSave()
+    if (
+      activeSave?.gameState.status === 'playing' &&
+      !window.confirm('Rozpocząć nową grę? Dotychczasowa zapisana partia zostanie nadpisana.')
+    ) {
+      return
+    }
+    botDifficulty = newGameDifficulty
+    currentView = 'game'
+    resetGame(newGameMode)
+    return
+  }
+  if (action === 'show-lobby') {
+    currentView = 'lobby'
+    render()
+    return
+  }
+  if (action === 'resume-game') {
+    const save = readGameSave()
+    if (save) resumeGame(save)
+    else renderLobby()
+    return
+  }
+  if (action === 'discard-game') {
+    const activeSave = readGameSave()
+    if (!activeSave) {
+      renderLobby()
+      return
+    }
+    const confirmation = activeSave.gameState.status === 'finished'
+      ? 'Usunąć zakończoną partię?'
+      : 'Porzucić zapisaną partię? Tego nie można cofnąć.'
+    if (!window.confirm(confirmation)) return
+    try {
+      localStorage.removeItem(GAME_SAVE_KEY)
+    } catch (error) {
+      console.error('Nie udało się usunąć zapisu gry.', error)
+      return
+    }
+    renderLobby()
+    return
+  }
   if (action === 'approve-move') {
     approvePendingMove()
     return
@@ -1433,16 +1659,6 @@ appRoot.addEventListener('click', (event) => {
       console.error('Nie udało się zapisać ustawienia motywu.', error)
     }
     render()
-    return
-  }
-  if (action === 'new-game') {
-    if (
-      hasGameProgress() &&
-      !window.confirm('Rozpocząć nową grę? Bieżąca partia zostanie utracona.')
-    ) {
-      return
-    }
-    resetGame()
     return
   }
   if (action === 'hint') {
@@ -1605,7 +1821,6 @@ appRoot.addEventListener('cancel', (event) => {
 })
 
 render()
-if (!restoredSave) persistGameState()
 void loadCommonDictionary()
 void loadExtendedDictionary()
 void loadProfanityDictionary()
