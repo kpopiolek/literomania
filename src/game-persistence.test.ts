@@ -49,6 +49,18 @@ describe('game save serialization', () => {
     expect(result).toEqual({ ok: true, save })
   })
 
+  it('restores a game with an exchange history entry', () => {
+    const save = createSave()
+    save.gameState.history.push({
+      kind: 'exchange',
+      turn: 2,
+      playerId: 'player-2',
+      tileCount: 3,
+    })
+
+    expect(deserializeGameSave(serializeGameSave(save))).toEqual({ ok: true, save })
+  })
+
   it('rejects damaged JSON without throwing', () => {
     expect(() => deserializeGameSave('{"version":')).not.toThrow()
     expect(deserializeGameSave('{"version":')).toEqual({

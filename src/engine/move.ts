@@ -1,4 +1,5 @@
 import { BOARD_SIZE, START_POSITION } from './config.ts'
+import { drawTiles, shuffleBag } from './bag.ts'
 import type { DictionaryMode, ModeAwareDictionary, WordDictionary } from './dictionary.ts'
 import { refillRack } from './rack.ts'
 import type {
@@ -341,5 +342,67 @@ export function passTurn(state: GameState): GameState {
     consecutivePasses,
     history: [...state.history, historyEntry],
     winnerIds: shouldFinish ? getWinnerIds(state.players) : [],
+  }
+}
+
+export function exchangeTiles(
+  state: GameState,
+  rackIndexes: number[],
+  rng: () => number = Math.random,
+): GameState {
+  if (state.status === 'finished') return state
+
+  const currentPlayer = state.players[state.currentPlayerIndex]
+  if (!currentPlayer) throw new Error('Nie znaleziono aktualnego gracza.')
+  const availableCount = currentPlayer.rack.filter((tile) => tile !== null).length
+  const exchangeLimit = Math.min(state.bag.length, availableCount)
+  if (
+    rackIndexes.length === 0 ||
+    rackIndexes.length > exchangeLimit ||
+    new Set(rackIndexes).size !== rackIndexes.length ||
+    rackIndexes.some((index) =>
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= currentPlayer.rack.length ||
+      currentPlayer.rack[index] === null,
+    )
+  ) {
+    throw new RangeError('Invalid rack slots for tile exchange')
+  }
+
+  const { drawn, remainingBag } = drawTiles(state.bag, rackIndexes.length)
+  const rack = [...currentPlayer.rack] as typeof currentPlayer.rack
+  const returnedTiles = rackIndexes.map((index) => {
+    const tile = rack[index]
+    if (!tile) throw new Error('Nie znaleziono płytki na wskazanym slocie.')
+    rack[index] = null
+    return tile
+  })
+  rackIndexes.forEach((index, tileIndex) => {
+    const tile = drawn[tileIndex]
+    if (!tile) throw new Error('Nie udało się dobrać płytki z woreczka.')
+    rack[index] = tile
+  })
+
+  const players = state.players.map((player, index) =>
+    index === state.currentPlayerIndex ? { ...player, rack } : player,
+  )
+
+  return {
+    ...state,
+    bag: shuffleBag([...remainingBag, ...returnedTiles], rng),
+    players,
+    currentPlayerIndex: (state.currentPlayerIndex + 1) % state.players.length,
+    turn: state.turn + 1,
+    consecutivePasses: 0,
+    history: [
+      ...state.history,
+      {
+        kind: 'exchange',
+        turn: state.turn,
+        playerId: currentPlayer.id,
+        tileCount: rackIndexes.length,
+      },
+    ],
   }
 }

@@ -629,6 +629,18 @@ main {
   outline-offset: 1px;
 }
 
+.exchange-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.exchange-panel p {
+  margin: 0;
+  font-size: 11px;
+  text-align: center;
+}
+
 .rack-slot:disabled {
   cursor: default;
 }
@@ -649,6 +661,14 @@ main {
 }
 
 .action-row-primary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.action-row-secondary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.exchange-actions {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 

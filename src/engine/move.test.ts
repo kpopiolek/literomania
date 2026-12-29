@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createEmptyRack } from './config.ts'
-import { analyzeMove, commitMove, passTurn } from './move.ts'
+import { analyzeMove, commitMove, exchangeTiles, passTurn } from './move.ts'
 import { createInitialGameState } from './setup.ts'
 import { createModeAwareDictionary, parseDictionary } from './dictionary.ts'
 import type { GameState, Tile } from './types.ts'
@@ -40,12 +40,74 @@ describe('move analysis', () => {
       ok: false,
       code: 'FIRST_MOVE_TOO_SHORT',
     })
+
     expect(analyzeMove(state, [
       { row: 7, col: 7, rackIndex: 16 },
     ])).toMatchObject({
       ok: false,
       code: 'INVALID_RACK_INDEX',
       message: 'Indeks stojaka musi być liczbą od 0 do 15.',
+    })
+  })
+
+  describe('tile exchange', () => {
+    it('draws the selected count, replaces those slots, preserves other slots, and passes the turn', () => {
+      const state = createInitialGameState(['Ala', 'Ola'], () => 0.5)
+      const rack = state.players[0].rack
+      const firstReturnedTile = rack[1]
+      const secondReturnedTile = rack[5]
+      if (!firstReturnedTile || !secondReturnedTile) throw new Error('Expected occupied slots.')
+      const returnedTiles = [firstReturnedTile, secondReturnedTile]
+      const bag = [makeTile('new-1', 'X'), makeTile('new-2', 'Y'), makeTile('new-3', 'Z')]
+      state.bag = bag
+      const originalRack = [...rack]
+      const originalState = structuredClone(state)
+
+      const nextState = exchangeTiles(state, [1, 5], () => 0)
+
+      expect(nextState.players[0].rack[1]).toBe(bag[0])
+      expect(nextState.players[0].rack[5]).toBe(bag[1])
+      originalRack.forEach((tile, index) => {
+        if (index !== 1 && index !== 5) {
+          expect(nextState.players[0].rack[index]).toBe(tile)
+        }
+      })
+      expect(nextState.bag).toHaveLength(bag.length)
+      expect(nextState.bag).not.toEqual([...bag.slice(2), ...returnedTiles])
+      expect(nextState.bag.map(({ id }) => id).sort()).toEqual(
+        [...bag.slice(2), ...returnedTiles].map((tile) => tile.id).sort(),
+      )
+      expect(nextState.currentPlayerIndex).toBe(1)
+      expect(nextState.turn).toBe(state.turn + 1)
+      expect(nextState.consecutivePasses).toBe(0)
+      expect(nextState.history.at(-1)).toEqual({
+        kind: 'exchange',
+        turn: state.turn,
+        playerId: state.players[0].id,
+        tileCount: 2,
+      })
+      expect(state).toEqual(originalState)
+    })
+
+    it('limits exchange count to the smaller of the bag and occupied rack', () => {
+      const state = createInitialGameState(['Ala', 'Ola'], () => 0.5)
+      state.bag = [makeTile('bag-only', 'X')]
+      expect(() => exchangeTiles(state, [0, 1])).toThrow(RangeError)
+
+      state.bag = Array.from({ length: 5 }, (_, index) =>
+        makeTile(`unique-bag-${index}`, 'Z'),
+      )
+      const rack = createEmptyRack()
+      rack[4] = makeTile('only-rack-tile', 'Y')
+      state.players[0].rack = rack
+      expect(() => exchangeTiles(state, [4, 5])).toThrow(RangeError)
+      expect(exchangeTiles(state, [4]).players[0].rack[4]).not.toBeNull()
+    })
+
+    it('rejects duplicate and empty rack slots', () => {
+      const state = createInitialGameState(['Ala', 'Ola'], () => 0.5)
+      expect(() => exchangeTiles(state, [0, 0])).toThrow(RangeError)
+      expect(() => exchangeTiles(state, [7])).toThrow(RangeError)
     })
   })
 

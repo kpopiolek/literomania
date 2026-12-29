@@ -33,6 +33,12 @@ export type HistoryEntry =
       totalScore: number
     }
   | {
+      kind: 'exchange'
+      turn: number
+      playerId: string
+      tileCount: number
+    }
+  | {
       kind: 'pass'
       turn: number
       playerId: string

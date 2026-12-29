@@ -76,6 +76,11 @@ function isHistoryEntry(value: unknown, playerIds: Set<string>): value is Histor
     return false
   }
   if (value.kind === 'pass') return true
+  if (value.kind === 'exchange') {
+    return isNonNegativeInteger(value.tileCount) &&
+      value.tileCount > 0 &&
+      value.tileCount <= 14
+  }
   return value.kind === 'move' &&
     Array.isArray(value.words) &&
     value.words.length > 0 &&

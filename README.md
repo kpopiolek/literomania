@@ -10,6 +10,7 @@ The project was built with the assistance of AI coding tools – architecture de
 * **Solo vs Bot mode** – Trie-based bot using iterative deepening with five difficulty levels.
 * **Two-player mode** – local pass-and-play gameplay on a single device.
 * **Manual word approval** – multi-step modal allowing players to accept words missing from the dictionary (separate checks for the main word, cross-words, and second-player confirmation in two-player mode).
+* **Tile exchange** – swap selected rack tiles for the same number from the bag, ending the turn.
 * **Hint system** – previews a suggested move on the board and allows confirming it on a second click.
 * **State persistence** – ongoing matches are saved automatically in `localStorage`.
 * **Controls and UI** – keyboard typing, tap-to-place, and drag-and-drop support, light and dark themes, and mobile layout support.
@@ -30,7 +31,6 @@ npm run build
 
 ## Roadmap
 
-* **Tile exchange** – option to swap selected tiles with the bag during a turn.
 * **Tile bag viewer** – checking which letters are still left in the game.
 * **Statistics and match history** – player stats summaries and a log of completed games.
 * **Start screen and UI refinements** – dedicated screen for mode, bot difficulty, theme, and instructions before starting a match, plus further mobile layout fixes.
