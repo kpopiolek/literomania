@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   findUnknownMoveWords,
+  getHintRackIndexes,
   getMoveFeedbackMessage,
+  getNoHintMoveMessage,
   getNextMoveApprovalStep,
 } from './game-feedback.ts'
 import type { MoveAnalysisResult, MoveProposal } from './engine/types.ts'
@@ -19,6 +21,18 @@ const proposal: MoveProposal = {
 }
 
 describe('move feedback', () => {
+  it('maps hint placements to their distinct rack slots', () => {
+    expect(getHintRackIndexes(proposal)).toEqual([0, 1])
+    expect(getHintRackIndexes(null)).toEqual([])
+  })
+
+  it('shows a no-hint message matching whether the bag has tiles', () => {
+    expect(getNoHintMoveMessage(1))
+      .toBe('Nie znaleziono żadnego słowa — pomiń turę lub wymień litery.')
+    expect(getNoHintMoveMessage(0))
+      .toBe('Nie znaleziono żadnego słowa — brak liter w woreczku, pomiń turę.')
+  })
+
   it('shows a player validation error instead of the previous bot message', () => {
     const invalidMove: MoveAnalysisResult = {
       ok: false,

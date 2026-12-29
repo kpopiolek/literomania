@@ -537,7 +537,9 @@ main {
 
 .preview-error {
   color: var(--danger);
+  font-size: 10px;
   font-weight: 650;
+  line-height: 1.1;
 }
 
 .preview-valid {
@@ -627,6 +629,11 @@ main {
 .rack-slot-selected {
   outline: 2px solid #e8b866;
   outline-offset: 1px;
+}
+
+.rack-slot-hinted {
+  filter: grayscale(1) brightness(0.62);
+  opacity: 0.68;
 }
 
 .exchange-panel {

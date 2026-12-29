@@ -57,3 +57,14 @@ export function getMoveFeedbackMessage(
   if (analysis && !analysis.ok) return analysis.message
   return botMessage || null
 }
+
+export function getHintRackIndexes(proposal: MoveProposal | null): number[] {
+  if (!proposal) return []
+  return [...new Set(proposal.placements.map(({ rackIndex }) => rackIndex))]
+}
+
+export function getNoHintMoveMessage(bagTileCount: number): string {
+  return bagTileCount > 0
+    ? 'Nie znaleziono żadnego słowa — pomiń turę lub wymień litery.'
+    : 'Nie znaleziono żadnego słowa — brak liter w woreczku, pomiń turę.'
+}

@@ -10,7 +10,9 @@ import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
 import {
   findUnknownMoveWords,
+  getHintRackIndexes,
   getMoveFeedbackMessage,
+  getNoHintMoveMessage,
   getNextMoveApprovalStep,
 } from './game-feedback.ts'
 import {
@@ -128,12 +130,14 @@ let botStatus = ''
 let botTurnRequestId = 0
 let hintProposal: MoveProposal | null = null
 let hintStatus = ''
+let hintError = false
 let hintBusy = false
 let hintRequestId = 0
 let pendingMoveApproval: PendingMoveApproval | null = null
 let validationStatus = ''
 let boardScale = 1
 let pointerInteraction: PointerInteraction | null = null
+let draggingDraftTileId: string | null = null
 let pinchInteraction: PinchInteraction | null = null
 const boardPointers = new Map<number, BoardPointer>()
 let suppressNextClick = false
@@ -188,6 +192,15 @@ function getCurrentPlayer(): GameState['players'][number] {
   return player
 }
 
+function getRackPlayer(): GameState['players'][number] {
+  if (gameMode === 'solo') {
+    const player = gameState.players[0]
+    if (!player) throw new Error('Nie znaleziono gracza przy stojaku.')
+    return player
+  }
+  return getCurrentPlayer()
+}
+
 function isBotTurn(): boolean {
   return gameMode === 'solo' && gameState.currentPlayerIndex === 1
 }
@@ -201,6 +214,7 @@ function clearHint(): void {
   hintRequestId += 1
   hintProposal = null
   hintStatus = ''
+  hintError = false
   hintBusy = false
 }
 
@@ -270,7 +284,9 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
         (placement) => placement.row === row && placement.col === col,
       )
       const tile = draft
-        ? rack.find((rackTile) => rackTile?.id === draft.tileId) ?? null
+        ? draft.tileId === draggingDraftTileId
+          ? null
+          : rack.find((rackTile) => rackTile?.id === draft.tileId) ?? null
         : hintedPlacement?.tile ?? square.tile
       const isHint = !draft && hintedPlacement !== undefined && square.tile === null
       const isStart = row === 7 && col === 7
@@ -311,8 +327,9 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
 }
 
 function renderRack(): string {
-  const player = getCurrentPlayer()
+  const player = getRackPlayer()
   const draftedTileIds = new Set(draftPlacements.map(({ tileId }) => tileId))
+  const hintedRackIndexes = new Set(getHintRackIndexes(hintProposal))
   const exchangeLimit = Math.min(
     gameState.bag.length,
     player.rack.filter((tile) => tile !== null).length,
@@ -324,6 +341,7 @@ function renderRack(): string {
     }
     const tile = player.rack[index] ?? null
     const visibleTile = tile && !draftedTileIds.has(tile.id) ? tile : null
+    const hinted = visibleTile !== null && hintedRackIndexes.has(index)
     const selected = exchangeMode
       ? exchangeIndexes.includes(index)
       : visibleTile?.id === selectedTileId
@@ -338,11 +356,14 @@ function renderRack(): string {
       ? `<span class="tile-letter">${escapeHtml(visibleTile.letter)}</span><span class="tile-points">${visibleTile.points}</span>`
       : ''
 
-    return `<button type="button" class="rack-slot ${visibleTile ? `tile ${getPointClass(visibleTile.points, visibleTile.letter)}` : 'rack-slot-empty'}${selected ? ' rack-slot-selected' : ''}" data-rack-index="${index}" aria-label="Slot ${index + 1}${visibleTile ? `, ${visibleTile.letter}, ${visibleTile.points} pkt` : ', pusty'}${selectedLabel}" ${disabled ? 'disabled' : ''}>${tileContent}</button>`
+    return `<button type="button" class="rack-slot ${visibleTile ? `tile ${getPointClass(visibleTile.points, visibleTile.letter)}` : 'rack-slot-empty'}${selected ? ' rack-slot-selected' : ''}${hinted ? ' rack-slot-hinted' : ''}" data-rack-index="${index}" aria-label="Slot ${index + 1}${visibleTile ? `, ${visibleTile.letter}, ${visibleTile.points} pkt` : ', pusty'}${hinted ? ', użyta w podpowiedzi' : ''}${selectedLabel}" ${disabled ? 'disabled' : ''}>${tileContent}</button>`
   }).join('')
 }
 
 function renderPreview(analysis: MoveAnalysisResult | null): string {
+  if (hintError) {
+    return `<p class="preview-error" role="status">${escapeHtml(hintStatus)}</p>`
+  }
   const feedback = getMoveFeedbackMessage(analysis, validationStatus, botStatus)
   if (feedback) {
     const isError = Boolean(analysis && !analysis.ok) || Boolean(validationStatus)
@@ -355,7 +376,7 @@ function renderPreview(analysis: MoveAnalysisResult | null): string {
     return `<p class="preview-hint" role="status">${escapeHtml(hintStatus)}</p>`
   }
   if (!analysis) {
-    return '<p class="preview-hint">Wybierz płytkę ze stojaka albo wskaż pole kursorem.</p>'
+    return '<p class="preview-hint">Wybierz płytkę ze stojaka i wskaż pole na planszy.</p>'
   }
   if (!analysis.ok) return ''
 
@@ -396,7 +417,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   const previousScroll = previousViewport
     ? { left: previousViewport.scrollLeft, top: previousViewport.scrollTop }
     : null
-  const player = getCurrentPlayer()
+  const player = getRackPlayer()
   const analysis = gameState.status === 'playing' ? getDraftAnalysis() : null
   const geometryAnalysis = gameState.status === 'playing' ? getDraftAnalysis(false) : null
   const canPlay = geometryAnalysis?.ok === true
@@ -824,7 +845,8 @@ async function showHint(): Promise<void> {
       const words = result.proposal.words.map(({ word }) => word).join(', ')
       hintStatus = `Podpowiedź: ${words} (+${result.proposal.totalScore} pkt). Kliknij „Zatwierdź”, aby zagrać.`
     } else {
-      hintStatus = 'Brak legalnego ruchu dla tego stojaka.'
+      hintStatus = getNoHintMoveMessage(gameState.bag.length)
+      hintError = true
     }
     render()
   } catch (error) {
@@ -1171,7 +1193,13 @@ appRoot.addEventListener('pointermove', (event) => {
   const deltaY = event.clientY - interaction.startY
   if (!interaction.dragging && Math.hypot(deltaX, deltaY) < 8) return
 
-  if (!interaction.dragging) appRoot.setPointerCapture(event.pointerId)
+  if (!interaction.dragging) {
+    appRoot.setPointerCapture(event.pointerId)
+    if (interaction.source?.kind === 'draft') {
+      draggingDraftTileId = interaction.source.tileId
+      render()
+    }
+  }
   interaction.dragging = true
   event.preventDefault()
 
@@ -1216,6 +1244,7 @@ appRoot.addEventListener('pointerup', (event) => {
   if (interaction.dragging) {
     suppressNextClick = true
     window.setTimeout(() => { suppressNextClick = false }, 0)
+    draggingDraftTileId = null
     if (interaction.source) completeDrop(event, interaction.source)
     clearPointerInteraction()
     render()
@@ -1226,8 +1255,11 @@ appRoot.addEventListener('pointerup', (event) => {
 appRoot.addEventListener('pointercancel', (event) => {
   boardPointers.delete(event.pointerId)
   if (pinchInteraction?.pointerIds.includes(event.pointerId)) pinchInteraction = null
+  const restoreDraftTile = draggingDraftTileId !== null
+  draggingDraftTileId = null
   pointerInteraction = null
   clearPointerInteraction()
+  if (restoreDraftTile) render()
 })
 
 document.addEventListener('keydown', (event) => {
