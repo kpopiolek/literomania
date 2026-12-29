@@ -1,5 +1,5 @@
 import { BOT_DIFFICULTIES, type BotDifficulty } from './engine/bot.ts'
-import { BOARD_SIZE, RACK_SIZE } from './engine/config.ts'
+import { BOARD_SIZE, getRackTileLimit, RACK_SIZE } from './engine/config.ts'
 import type {
   Coordinate,
   GameState,
@@ -18,12 +18,18 @@ export interface LastMove {
 }
 
 export interface GameSave {
-  version: 1
+  version: 3
   gameState: GameState
   gameMode: GameMode
   botDifficulty: BotDifficulty
   dictionaryId: 'standard'
   lastMove: LastMove | null
+}
+
+export interface GameStorage {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+  removeItem(key: string): void
 }
 
 export type GameSaveReadResult =
@@ -36,6 +42,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function isInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value)
 }
 
 function isCoordinate(value: unknown): value is Coordinate {
@@ -67,7 +77,11 @@ function isScoredWord(value: unknown): value is ScoredWord {
     value.cells.every(isCoordinate)
 }
 
-function isHistoryEntry(value: unknown, playerIds: Set<string>): value is HistoryEntry {
+function isHistoryEntry(
+  value: unknown,
+  playerIds: Set<string>,
+  rackTileLimit: number,
+): value is HistoryEntry {
   if (!isRecord(value) ||
       !isNonNegativeInteger(value.turn) ||
       value.turn < 1 ||
@@ -79,7 +93,7 @@ function isHistoryEntry(value: unknown, playerIds: Set<string>): value is Histor
   if (value.kind === 'exchange') {
     return isNonNegativeInteger(value.tileCount) &&
       value.tileCount > 0 &&
-      value.tileCount <= 14
+      value.tileCount <= rackTileLimit
   }
   return value.kind === 'move' &&
     Array.isArray(value.words) &&
@@ -94,7 +108,8 @@ function isGameState(value: unknown): value is GameState {
       value.board.length !== BOARD_SIZE ||
       !Array.isArray(value.bag) ||
       !Array.isArray(value.players) ||
-      value.players.length !== 2 ||
+      value.players.length < 2 ||
+      value.players.length > 4 ||
       !Number.isInteger(value.currentPlayerIndex) ||
       Number(value.currentPlayerIndex) < 0 ||
       Number(value.currentPlayerIndex) >= value.players.length ||
@@ -117,6 +132,7 @@ function isGameState(value: unknown): value is GameState {
   if (!value.bag.every(isUniqueTile)) return false
 
   const playerIds = new Set<string>()
+  const rackTileLimit = getRackTileLimit(value.players.length)
   for (const player of value.players) {
     if (!isRecord(player) ||
         typeof player.id !== 'string' ||
@@ -125,9 +141,9 @@ function isGameState(value: unknown): value is GameState {
         typeof player.name !== 'string' ||
         !Array.isArray(player.rack) ||
         player.rack.length !== RACK_SIZE ||
-        player.rack.filter((tile) => tile !== null).length > 14 ||
+        player.rack.filter((tile) => tile !== null).length > rackTileLimit ||
         !player.rack.every((tile) => tile === null || isUniqueTile(tile)) ||
-        !isNonNegativeInteger(player.score)) {
+        !isInteger(player.score)) {
       return false
     }
     playerIds.add(player.id)
@@ -149,7 +165,7 @@ function isGameState(value: unknown): value is GameState {
     }
   }
 
-  return value.history.every((entry) => isHistoryEntry(entry, playerIds))
+  return value.history.every((entry) => isHistoryEntry(entry, playerIds, rackTileLimit))
 }
 
 function isLastMove(value: unknown, playerIds: Set<string>): value is LastMove | null {
@@ -179,12 +195,31 @@ export function deserializeGameSave(serialized: string): GameSaveReadResult {
   }
 
   if (!isRecord(value)) return { ok: false, reason: 'invalid-schema' }
-  if (value.version !== 1) return { ok: false, reason: 'unsupported-version' }
+  if (value.version !== 3) return { ok: false, reason: 'unsupported-version' }
   if (!isGameSave(value)) {
     return { ok: false, reason: 'invalid-schema' }
   }
 
   return { ok: true, save: value }
+}
+
+export function readStoredGameSave(
+  storage: GameStorage,
+  key: string,
+): GameSaveReadResult | { ok: true; save: null } {
+  const serialized = storage.getItem(key)
+  if (serialized === null) return { ok: true, save: null }
+
+  const result = deserializeGameSave(serialized)
+  if (!result.ok) {
+    storage.removeItem(key)
+    return result
+  }
+  return result
+}
+
+export function writeStoredGameSave(storage: GameStorage, key: string, save: GameSave): void {
+  storage.setItem(key, serializeGameSave(save))
 }
 
 function isGameSave(value: Record<string, unknown>): value is Record<string, unknown> & GameSave {

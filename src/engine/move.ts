@@ -277,6 +277,21 @@ function getWinnerIds(players: Player[]): string[] {
     .map((player) => player.id)
 }
 
+function getRackPoints(player: Player): number {
+  return player.rack.reduce((total, tile) => total + (tile?.points ?? 0), 0)
+}
+
+function settleRackPoints(players: Player[], finishingPlayerId?: string): Player[] {
+  const rackPoints = players.map(getRackPoints)
+  const pointsToTransfer = rackPoints.reduce((total, points) => total + points, 0)
+
+  return players.map((player, index) => ({
+    ...player,
+    score: player.score - (rackPoints[index] ?? 0) +
+      (player.id === finishingPlayerId ? pointsToTransfer : 0),
+  }))
+}
+
 export function commitMove(state: GameState, proposal: MoveProposal): GameState {
   if (state.status === 'finished') return state
 
@@ -292,15 +307,25 @@ export function commitMove(state: GameState, proposal: MoveProposal): GameState 
     rack[placement.rackIndex] = null
   }
 
-  const { rack: refilledRack, remainingBag } = refillRack(rack, state.bag)
-  const players = state.players.map((player, index) =>
+  const { rack: refilledRack, remainingBag } = refillRack(
+    rack,
+    state.bag,
+    state.players.length,
+  )
+  const playersAfterMove = state.players.map((player, index) =>
     index === state.currentPlayerIndex
       ? { ...player, rack: refilledRack, score: player.score + proposal.totalScore }
       : player,
   )
-  const shouldFinish =
-    remainingBag.length === 0 &&
+  const scorelessTurns = proposal.totalScore > 0
+    ? 0
+    : state.consecutivePasses + 1
+  const wentOut = remainingBag.length === 0 &&
     refilledRack.every((tile) => tile === null)
+  const shouldFinish = wentOut || scorelessTurns >= state.players.length * 2
+  const players = shouldFinish
+    ? settleRackPoints(playersAfterMove, currentPlayer.id)
+    : playersAfterMove
   const historyEntry: HistoryEntry = {
     kind: 'move',
     turn: state.turn,
@@ -320,7 +345,7 @@ export function commitMove(state: GameState, proposal: MoveProposal): GameState 
     currentPlayerIndex: (state.currentPlayerIndex + 1) % state.players.length,
     turn: state.turn + 1,
     status: shouldFinish ? 'finished' : 'playing',
-    consecutivePasses: 0,
+    consecutivePasses: scorelessTurns,
     history: [...state.history, historyEntry],
     winnerIds: shouldFinish ? getWinnerIds(players) : [],
   }
@@ -330,8 +355,9 @@ export function passTurn(state: GameState): GameState {
   if (state.status === 'finished') return state
 
   const currentPlayer = state.players[state.currentPlayerIndex]
-  const consecutivePasses = state.consecutivePasses + 1
-  const shouldFinish = consecutivePasses >= state.players.length * 2
+  const scorelessTurns = state.consecutivePasses + 1
+  const shouldFinish = scorelessTurns >= state.players.length * 2
+  const players = shouldFinish ? settleRackPoints(state.players) : state.players
   const historyEntry: HistoryEntry = {
     kind: 'pass',
     turn: state.turn,
@@ -340,12 +366,13 @@ export function passTurn(state: GameState): GameState {
 
   return {
     ...state,
+    players,
     currentPlayerIndex: (state.currentPlayerIndex + 1) % state.players.length,
     turn: state.turn + 1,
     status: shouldFinish ? 'finished' : 'playing',
-    consecutivePasses,
+    consecutivePasses: scorelessTurns,
     history: [...state.history, historyEntry],
-    winnerIds: shouldFinish ? getWinnerIds(state.players) : [],
+    winnerIds: shouldFinish ? getWinnerIds(players) : [],
   }
 }
 
@@ -391,14 +418,18 @@ export function exchangeTiles(
   const players = state.players.map((player, index) =>
     index === state.currentPlayerIndex ? { ...player, rack } : player,
   )
+  const scorelessTurns = state.consecutivePasses + 1
+  const shouldFinish = scorelessTurns >= state.players.length * 2
+  const settledPlayers = shouldFinish ? settleRackPoints(players) : players
 
   return {
     ...state,
     bag: shuffleBag([...remainingBag, ...returnedTiles], rng),
-    players,
+    players: settledPlayers,
     currentPlayerIndex: (state.currentPlayerIndex + 1) % state.players.length,
     turn: state.turn + 1,
-    consecutivePasses: 0,
+    status: shouldFinish ? 'finished' : 'playing',
+    consecutivePasses: scorelessTurns,
     history: [
       ...state.history,
       {
@@ -408,5 +439,6 @@ export function exchangeTiles(
         tileCount: rackIndexes.length,
       },
     ],
+    winnerIds: shouldFinish ? getWinnerIds(settledPlayers) : [],
   }
 }

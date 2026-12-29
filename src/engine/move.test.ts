@@ -51,6 +51,25 @@ describe('move analysis', () => {
   })
 
   describe('tile exchange', () => {
+    it.each([2, 3, 4])('exchanges every tile in a %i-player rack without changing its size', (playerCount) => {
+      const state = createInitialGameState(
+        Array.from({ length: playerCount }, (_, index) => `Gracz ${index + 1}`),
+      )
+      const expectedRackSize = playerCount === 2 ? 14 : 7
+      const indexes = state.players[0].rack.flatMap((tile, index) =>
+        tile ? [index] : [],
+      )
+
+      const nextState = exchangeTiles(state, indexes, () => 0)
+
+      expect(indexes).toHaveLength(expectedRackSize)
+      expect(nextState.players[0].rack.filter(Boolean)).toHaveLength(expectedRackSize)
+      expect(nextState.history.at(-1)).toMatchObject({
+        kind: 'exchange',
+        tileCount: expectedRackSize,
+      })
+    })
+
     it('draws the selected count, replaces those slots, preserves other slots, and passes the turn', () => {
       const state = createInitialGameState(['Ala', 'Ola'], () => 0.5)
       const rack = state.players[0].rack
@@ -79,7 +98,7 @@ describe('move analysis', () => {
       )
       expect(nextState.currentPlayerIndex).toBe(1)
       expect(nextState.turn).toBe(state.turn + 1)
-      expect(nextState.consecutivePasses).toBe(0)
+      expect(nextState.consecutivePasses).toBe(1)
       expect(nextState.history.at(-1)).toEqual({
         kind: 'exchange',
         turn: state.turn,
@@ -372,6 +391,7 @@ describe('move analysis', () => {
     const state = createInitialGameState(['Ala', 'Ola'], () => 0)
     state.players[0].score = 5
     state.players[1].score = 5
+    state.players.forEach((player) => { player.rack = createEmptyRack() })
     const previousState = structuredClone(state)
 
     let nextState = state
@@ -391,6 +411,82 @@ describe('move analysis', () => {
       { kind: 'pass', turn: 4, playerId: state.players[1].id },
     ])
     expect(nextState.winnerIds).toEqual(state.players.map((player) => player.id))
+  })
+
+  it.each([3, 4])('rotates through %i players for two complete scoreless rounds', (playerCount) => {
+    const names = Array.from({ length: playerCount }, (_, index) => `Gracz ${index + 1}`)
+    let state = createInitialGameState(names)
+    state.players.forEach((player) => { player.rack = createEmptyRack() })
+    const expectedPlayerIds = [...state.players, ...state.players]
+      .map((player) => player.id)
+
+    for (let turn = 0; turn < playerCount * 2; turn += 1) {
+      state = passTurn(state)
+    }
+
+    expect(state.status).toBe('finished')
+    expect(state.history.map((entry) => entry.playerId)).toEqual(expectedPlayerIds)
+    expect(state.currentPlayerIndex).toBe(0)
+    expect(state.winnerIds).toEqual(state.players.map((player) => player.id))
+  })
+
+  it('deducts remaining rack points and transfers them to the player who goes out', () => {
+    const state = createInitialGameState(['Ala', 'Ola', 'Ewa'])
+    const racks = state.players.map(() => createEmptyRack())
+    racks[0][0] = makeTile('finish', 'A')
+    racks[1][0] = makeTile('left-1', 'B', 2)
+    racks[2][0] = makeTile('left-2', 'C', 3)
+    state.players.forEach((player, index) => {
+      player.rack = racks[index]!
+    })
+    state.players[0].score = 10
+    state.players[1].score = 15
+    state.players[2].score = 5
+    state.bag = []
+    placeExistingTile(state, 7, 7, makeTile('board', 'B'))
+
+    const result = analyzeMove(state, [{ row: 7, col: 8, rackIndex: 0 }])
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const nextState = commitMove(state, result.proposal)
+
+    expect(nextState.status).toBe('finished')
+    expect(nextState.players.map((player) => player.score)).toEqual([17, 13, 2])
+    expect(nextState.winnerIds).toEqual(['player-1'])
+  })
+
+  it('deducts each rack after four-player scoreless rounds and retains tied winners', () => {
+    let state = createInitialGameState(['A', 'B', 'C', 'D'])
+    const rackValues = [1, 2, 3, 4]
+    state.players.forEach((player, index) => {
+      const rack = createEmptyRack()
+      rack[0] = makeTile(`rack-${index}`, 'A', rackValues[index]!)
+      player.rack = rack
+      player.score = 10 + rackValues[index]!
+    })
+
+    for (let turn = 0; turn < 8; turn += 1) state = passTurn(state)
+
+    expect(state.players.map((player) => player.score)).toEqual([10, 10, 10, 10])
+    expect(state.winnerIds).toEqual(state.players.map((player) => player.id))
+  })
+
+  it('counts tile exchanges as scoreless turns toward the end condition', () => {
+    let state = createInitialGameState(['Ala', 'Ola'])
+    for (let turn = 0; turn < 3; turn += 1) state = passTurn(state)
+
+    state = exchangeTiles(state, [0], () => 0)
+
+    expect(state.status).toBe('finished')
+    expect(state.consecutivePasses).toBe(4)
+    expect(state.history.at(-1)).toMatchObject({
+      kind: 'exchange',
+      playerId: 'player-2',
+    })
+    expect(state.players.every((player) =>
+      player.score === -player.rack.reduce((total, tile) => total + (tile?.points ?? 0), 0),
+    )).toBe(true)
   })
 
   it('leaves a finished game unchanged for pass and move commits', () => {

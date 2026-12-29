@@ -6,6 +6,7 @@ import {
 } from './engine/dictionary.ts'
 import { createUtf8ByteDictionary } from './dictionary/byte-dictionary.ts'
 import { BOT_DIFFICULTIES, findBotMove, type BotDifficulty } from './engine/bot.ts'
+import { getRackTileLimit } from './engine/config.ts'
 import { analyzeMove, commitMove, exchangeTiles, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
@@ -17,8 +18,8 @@ import {
   getNextMoveApprovalStep,
 } from './game-feedback.ts'
 import {
-  deserializeGameSave,
-  serializeGameSave,
+  readStoredGameSave,
+  writeStoredGameSave,
   type GameMode,
   type GameSave,
   type LastMove,
@@ -89,12 +90,9 @@ const DICTIONARY_ID = 'standard'
 
 function readGameSave(): GameSave | null {
   try {
-    const stored = localStorage.getItem(GAME_SAVE_KEY)
-    if (stored === null) return null
-    const result = deserializeGameSave(stored)
+    const result = readStoredGameSave(localStorage, GAME_SAVE_KEY)
     if (result.ok) return result.save
     console.warn(`Zignorowano zapis gry (${result.reason}).`)
-    localStorage.removeItem(GAME_SAVE_KEY)
     return null
   } catch (error) {
     console.error('Nie udało się odczytać zapisu gry.', error)
@@ -116,9 +114,15 @@ let gameMode: GameMode = restoredSave?.gameMode ?? 'solo'
 let botDifficulty: BotDifficulty = restoredSave?.botDifficulty ?? 'Regularny'
 let newGameMode: GameMode = gameMode
 let newGameDifficulty: BotDifficulty = botDifficulty
+let newGamePlayerCount = restoredSave?.gameState.players.length ?? 2
+let handoffPending = false
+let handoffMessage = ''
 let currentView: 'lobby' | 'game' = 'lobby'
-function createGameState(mode: GameMode): GameState {
-  return createInitialGameState(mode === 'solo' ? ['Gracz', 'Bot'] : ['Gracz 1', 'Gracz 2'])
+function createGameState(mode: GameMode, playerCount = 2): GameState {
+  const names = mode === 'solo'
+    ? ['Gracz', 'Bot']
+    : Array.from({ length: playerCount }, (_, index) => `Gracz ${index + 1}`)
+  return createInitialGameState(names)
 }
 
 let gameState = restoredSave?.gameState ?? createGameState(gameMode)
@@ -155,7 +159,7 @@ let themePreference = readThemePreference()
 
 function persistGameState(): void {
   const save: GameSave = {
-    version: 1,
+    version: 3,
     gameState,
     gameMode,
     botDifficulty,
@@ -163,7 +167,7 @@ function persistGameState(): void {
     lastMove,
   }
   try {
-    localStorage.setItem(GAME_SAVE_KEY, serializeGameSave(save))
+    writeStoredGameSave(localStorage, GAME_SAVE_KEY, save)
   } catch (error) {
     console.error('Nie udało się zapisać stanu gry.', error)
   }
@@ -176,6 +180,11 @@ function makeLastMove(proposal: MoveProposal, playerId: string): LastMove {
     words: proposal.words.map(({ word }) => word),
     score: proposal.totalScore,
   }
+}
+
+function startLocalHandoff(message: string): void {
+  handoffPending = gameMode === 'two-player' && gameState.status === 'playing'
+  handoffMessage = message
 }
 
 function escapeHtml(value: string): string {
@@ -223,7 +232,7 @@ function clearHint(): void {
   hintBusy = false
 }
 
-function resetGame(mode: GameMode = gameMode): void {
+function resetGame(mode: GameMode = gameMode, playerCount = newGamePlayerCount): void {
   gameMode = mode
   botTurnRequestId += 1
   botThinking = false
@@ -231,7 +240,9 @@ function resetGame(mode: GameMode = gameMode): void {
   pendingMoveApproval = null
   validationStatus = ''
   clearHint()
-  gameState = createGameState(gameMode)
+  gameState = createGameState(gameMode, playerCount)
+  handoffPending = false
+  handoffMessage = ''
   lastMove = null
   draftPlacements = []
   draftStartCursor = null
@@ -250,6 +261,8 @@ function resumeGame(save: GameSave): void {
   botDifficulty = save.botDifficulty
   gameState = save.gameState
   lastMove = save.lastMove
+  handoffPending = save.gameMode === 'two-player' && save.gameState.status === 'playing'
+  handoffMessage = 'Partia lokalna została wznowiona.'
   currentView = 'game'
   botTurnRequestId += 1
   botThinking = false
@@ -349,7 +362,7 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
             ? ', pole startowe'
             : ', puste'
 
-      return `<button type="button" class="board-cell ${bonusClass} ${tileClass} ${cursorClass}" data-cell-row="${row}" data-cell-col="${col}" aria-label="Wiersz ${row + 1}, kolumna ${col + 1}${tileDescription}${cursorClass ? ', kursor aktywny' : ''}" ${isBotTurn() ? 'disabled' : ''}>${content}${cursor}${scoreBadge}</button>`
+      return `<button type="button" class="board-cell ${bonusClass} ${tileClass} ${cursorClass}" data-cell-row="${row}" data-cell-col="${col}" aria-label="Wiersz ${row + 1}, kolumna ${col + 1}${tileDescription}${cursorClass ? ', kursor aktywny' : ''}" ${isBotTurn() || handoffPending ? 'disabled' : ''}>${content}${cursor}${scoreBadge}</button>`
     }).join(''),
   ).join('')
 }
@@ -363,10 +376,9 @@ function renderRack(): string {
     player.rack.filter((tile) => tile !== null).length,
   )
 
-  return Array.from({ length: 16 }, (_, index) => {
-    if (index >= player.rack.length) {
-      return '<span class="rack-slot rack-slot-empty rack-slot-spacer" aria-hidden="true"></span>'
-    }
+  const rackTileLimit = getRackTileLimit(gameState.players.length)
+  const rackSlotCount = gameState.players.length <= 2 ? 16 : rackTileLimit
+  return Array.from({ length: rackSlotCount }, (_, index) => {
     const tile = player.rack[index] ?? null
     const visibleTile = tile && !draftedTileIds.has(tile.id) ? tile : null
     const hinted = visibleTile !== null && hintedRackIndexes.has(index)
@@ -422,9 +434,9 @@ function renderGameOver(): string {
     .filter((player) => gameState.winnerIds.includes(player.id))
     .map((player) => player.name)
   const message = winners.length === 1
-    ? `Wygrywa ${winners[0]}!`
+    ? `Wygrywa ${winners[0]}`
     : winners.length > 1
-      ? `Remis: ${winners.join(' i ')}`
+      ? `Remis: ${winners.join(', ')}`
       : 'Partia zakończona.'
 
   return `<section class="game-over" role="status"><span class="game-over-kicker">Koniec partii</span><strong>${escapeHtml(message)}</strong></section>`
@@ -467,7 +479,7 @@ function renderLobby(openNewGame = false): void {
           ${activeSave ? `
             <li class="active-game-card">
               <div class="active-game-details">
-                <span class="active-game-mode">${activeSave.gameMode === 'solo' ? 'Solo vs Bot' : 'Gra lokalna · 2 graczy'}</span>
+                <span class="active-game-mode">${activeSave.gameMode === 'solo' ? 'Solo vs Bot' : `Gra lokalna · ${activeSave.gameState.players.length} graczy`}</span>
                 <span class="active-game-summary">${activeSave.gameState.status === 'finished'
                   ? 'Partia zakończona'
                   : `Tura ${activeSave.gameState.turn} · ruch: ${escapeHtml(activeSave.gameState.players[activeSave.gameState.currentPlayerIndex]?.name ?? 'gracza')}`}</span>
@@ -526,9 +538,7 @@ function renderLobby(openNewGame = false): void {
           <div class="new-game-setting new-game-panel" role="group" aria-labelledby="new-game-player-count-label" aria-hidden="${newGameMode !== 'two-player'}">
             <span id="new-game-player-count-label" class="new-game-setting-label">Liczba graczy</span>
             <div class="player-count-options">
-              <button type="button" class="player-count-option is-selected" aria-pressed="true" ${newGameMode !== 'two-player' ? 'disabled' : ''}>2</button>
-              <button type="button" class="player-count-option" disabled aria-label="3 graczy, wkrótce">3<span>wkrótce</span></button>
-              <button type="button" class="player-count-option" disabled aria-label="4 graczy, wkrótce">4<span>wkrótce</span></button>
+              ${[2, 3, 4].map((count) => `<button type="button" class="player-count-option${newGamePlayerCount === count ? ' is-selected' : ''}" data-action="select-player-count" data-count="${count}" aria-pressed="${newGamePlayerCount === count}" ${newGameMode !== 'two-player' ? 'disabled' : ''}>${count}</button>`).join('')}
             </div>
           </div>
         </div>
@@ -556,7 +566,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   const geometryAnalysis = gameState.status === 'playing' ? getDraftAnalysis(false) : null
   const canPlay = geometryAnalysis?.ok === true
   const isPlaying = gameState.status === 'playing'
-  const canAct = isPlaying && !isBotTurn() && !botThinking
+  const canAct = isPlaying && !isBotTurn() && !botThinking && !handoffPending
   const exchangeLimit = Math.min(
     gameState.bag.length,
     player.rack.filter((tile) => tile !== null).length,
@@ -573,7 +583,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
           <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
           <select class="button button-mode" data-action="game-mode" aria-label="Tryb gry" ${hasGameProgress() ? 'disabled' : ''}>
-            <option value="two-player"${gameMode === 'two-player' ? ' selected' : ''}>2 graczy</option>
+            <option value="two-player"${gameMode === 'two-player' ? ' selected' : ''}>Lokalna</option>
             <option value="solo"${gameMode === 'solo' ? ' selected' : ''}>Solo vs Bot</option>
           </select>
           ${gameMode === 'solo' ? `
@@ -588,15 +598,10 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           ` : ''}
         </div>
       </div>
-      <div class="score-row">
-        <div class="player-score player-one${isPlaying && gameState.currentPlayerIndex === 0 ? ' player-active' : ''}">
-          <span class="player-name">${escapeHtml(gameState.players[0].name)}</span>
-          <strong>${gameState.players[0].score}</strong>
-        </div>
-        <div class="player-score player-two${isPlaying && gameState.currentPlayerIndex === 1 ? ' player-active' : ''}">
-          <span class="player-name">${escapeHtml(gameState.players[1].name)}</span>
-          <strong>${gameState.players[1].score}</strong>
-        </div>
+      <div class="score-row" aria-label="Wyniki graczy">
+        ${gameState.players.map((scorePlayer, index) => `<div class="player-score player-${index + 1}${isPlaying && gameState.currentPlayerIndex === index ? ' player-active' : ''}">
+          <span class="player-name">${escapeHtml(scorePlayer.name)}</span><strong>${scorePlayer.score}</strong>
+        </div>`).join('')}
       </div>
     </header>
 
@@ -610,7 +615,9 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
       </section>
 
       <div class="move-info">
-        <div class="move-preview" aria-live="polite">${renderPreview(analysis)}</div>
+        <div class="move-preview" aria-live="polite">${handoffPending
+          ? '<p class="preview-hint">Przekazanie telefonu — ruch jest zablokowany.</p>'
+          : renderPreview(analysis)}</div>
         <div class="move-meta">
           <span class="dictionary-status" role="status">${escapeHtml(dictionaryStatus)}</span>
           <span class="bag-info" aria-label="Płytek w woreczku">Woreczek: ${gameState.bag.length}</span>
@@ -618,9 +625,12 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
       </div>
 
       <section class="play-panel" aria-label="Stojak i ruch">
-        <div class="rack-grid" aria-label="Stojak gracza ${escapeHtml(player.name)}">${renderRack()}</div>
+        ${handoffPending
+          ? `<div class="handoff-panel handoff-player-${gameState.currentPlayerIndex + 1}"><p class="handoff-last-move">${escapeHtml(handoffMessage)}</p><strong>Podaj telefon: ${escapeHtml(player.name)}</strong><button type="button" class="button button-primary" data-action="show-rack">Pokaż litery</button></div>`
+          : `<div class="rack-grid${gameState.players.length <= 2 ? ' rack-grid-double' : ''}" aria-label="Stojak gracza ${escapeHtml(player.name)}">${renderRack()}</div>`}
       </section>
-      <footer class="action-grid">
+      <footer class="action-grid" ${handoffPending ? 'aria-hidden="true"' : ''}>
+        ${handoffPending ? '' : `
         ${exchangeMode ? `
           <div class="exchange-panel">
             <p>Możesz wymienić maksymalnie ${exchangeLimit} płytek. Zaznaczono: ${exchangeIndexes.length}.</p>
@@ -641,6 +651,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
             <button type="button" class="button" data-action="exchange" ${canAct && gameState.bag.length > 0 && draftPlacements.length === 0 ? '' : 'disabled'}>Wymień</button>
           </div>
         `}
+        `}
       </footer>
     </main>
     ${renderMoveApproval()}
@@ -654,7 +665,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           <section class="instructions-section">
             <h3>Zasady gry</h3>
             <p><strong>Cel gry</strong> – układanie na planszy 15×15 powiązanych ze sobą polskich słów z płytek na stojaku i zdobycie większej liczby punktów niż przeciwnik (bot lub drugi gracz).</p>
-            <p><strong>Stojak</strong> – każdy gracz ma na stojaku do 14 płytek, co ułatwia układanie dłuższych słów.</p>
+            <p><strong>Stojak</strong> – gracze mają 14 płytek przy 2 graczach i 7 płytek przy 3–4 graczach.</p>
             <p><strong>Pierwszy ruch</strong> – pierwsze słowo musi składać się z co najmniej dwóch liter, leżeć poziomo lub pionowo i przechodzić przez środkowe pole planszy.</p>
           </section>
 
@@ -681,12 +692,12 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
 
           <section class="instructions-section">
             <h3>Słownik i pasowanie</h3>
-            <p>Gra sprawdza słowa po kliknięciu <strong>Zagraj</strong>. Słowa spoza słownika wymagają ręcznego potwierdzenia, a w trybie dla dwóch graczy także akceptacji przeciwnika. Jeżeli ruch zostanie odrzucony, możesz go poprawić lub cofnąć bez utraty kolejki. Możesz też kliknąć <strong>Wymień</strong>, zaznaczyć do wymiany maksymalnie tyle płytek, ile wynosi mniejsza z liczby płytek w woreczku i na stojaku, a następnie potwierdzić. Wymiana kończy turę; nie można jej wykonać, gdy woreczek jest pusty lub płytki są już wyłożone na planszy.</p>
+            <p>Gra sprawdza słowa po kliknięciu <strong>Zagraj</strong>. Słowa spoza słownika wymagają ręcznego potwierdzenia, a w trybie lokalnym także akceptacji kolejnego gracza. Jeżeli ruch zostanie odrzucony, możesz go poprawić lub cofnąć bez utraty kolejki. Możesz też kliknąć <strong>Wymień</strong>, zaznaczyć do wymiany maksymalnie tyle płytek, ile wynosi mniejsza z liczby płytek w woreczku i na stojaku, a następnie potwierdzić. Wymiana kończy turę; nie można jej wykonać, gdy woreczek jest pusty lub płytki są już wyłożone na planszy.</p>
           </section>
 
           <section class="instructions-section">
             <h3>Koniec gry</h3>
-            <p>Partia kończy się, gdy woreczek jest pusty i jeden z graczy wykorzysta wszystkie swoje płytki, albo gdy obaj gracze spasują dwa razy z rzędu. Wygrywa osoba z wyższym wynikiem.</p>
+            <p>Partia kończy się, gdy woreczek jest pusty i jeden z graczy wykorzysta wszystkie swoje płytki, albo gdy wszyscy gracze wykonają po dwie kolejne tury bez punktów. Przy zejściu do zera pozostałe płytki są odejmowane przeciwnikom i przekazywane graczowi kończącemu.</p>
           </section>
 
           <section class="instructions-section">
@@ -760,8 +771,10 @@ function commitProposedMove(proposal: MoveProposal): void {
     return
   }
 
+  const activePlayerName = getCurrentPlayer().name
   lastMove = makeLastMove(proposal, getCurrentPlayer().id)
   gameState = commitMove(gameState, proposal)
+  startLocalHandoff(`${activePlayerName} ułożył(a): ${proposal.words.map(({ word }) => word).join(', ')} (+${proposal.totalScore} pkt).`)
   clearHint()
   pendingMoveApproval = null
   validationStatus = ''
@@ -1268,6 +1281,7 @@ appRoot.addEventListener('pointerdown', (event) => {
   if (
     event.button !== 0 ||
     gameState.status === 'finished' ||
+    handoffPending ||
     isBotTurn() ||
     botThinking ||
     exchangeMode
@@ -1462,6 +1476,7 @@ document.addEventListener('keydown', (event) => {
     return
   }
   if (
+    handoffPending ||
     !/^[A-ZĄĆĘŁŃÓŚŹŻ]$/iu.test(event.key) ||
     !boardCursor ||
     isBotTurn() ||
@@ -1569,6 +1584,14 @@ appRoot.addEventListener('click', (event) => {
     }
     return
   }
+  if (action === 'select-player-count') {
+    const count = Number(button.dataset.count)
+    if (newGameMode === 'two-player' && [2, 3, 4].includes(count)) {
+      newGamePlayerCount = count
+      renderLobby(true)
+    }
+    return
+  }
   if (action === 'start-configured-game') {
     const activeSave = readGameSave()
     if (
@@ -1579,11 +1602,17 @@ appRoot.addEventListener('click', (event) => {
     }
     botDifficulty = newGameDifficulty
     currentView = 'game'
-    resetGame(newGameMode)
+    resetGame(newGameMode, newGamePlayerCount)
     return
   }
   if (action === 'show-lobby') {
     currentView = 'lobby'
+    render()
+    return
+  }
+  if (action === 'show-rack') {
+    if (!handoffPending) return
+    handoffPending = false
     render()
     return
   }
@@ -1628,7 +1657,9 @@ appRoot.addEventListener('click', (event) => {
   }
   if (action === 'exchange-confirm') {
     if (!exchangeMode || exchangeIndexes.length === 0) return
+    const activePlayerName = getCurrentPlayer().name
     gameState = exchangeTiles(gameState, exchangeIndexes)
+    startLocalHandoff(`${activePlayerName} wymienił(a) płytki.`)
     exchangeMode = false
     exchangeIndexes = []
     clearHint()
@@ -1670,6 +1701,7 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (isBotTurn() || botThinking) return
+  if (handoffPending) return
   if (gameState.status === 'finished') return
   if (exchangeMode) {
     if (button.dataset.rackIndex !== undefined) {
@@ -1721,7 +1753,9 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'pass') {
+    const activePlayerName = getCurrentPlayer().name
     gameState = passTurn(gameState)
+    startLocalHandoff(`${activePlayerName} spasował(a).`)
     clearHint()
     draftPlacements = []
     draftStartCursor = null

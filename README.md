@@ -6,13 +6,13 @@ The project was built with the assistance of AI coding tools – architecture de
 
 ## Current features
 
-* **15×15 board and 14-tile rack** – Polish word game mechanics with bonus squares (2L, 3L, 2W, 3W) and blank tiles.
+* **15×15 board and dynamic racks** – 14 tiles per player in two-player games, including Solo vs Bot, or 7 tiles in local games with 3–4 players.
 * **Solo vs Bot mode** – Trie-based bot using iterative deepening with five difficulty levels.
-* **Two-player mode** – local pass-and-play gameplay on a single device.
-* **Manual word approval** – multi-step modal allowing players to accept words missing from the dictionary (separate checks for the main word, cross-words, and second-player confirmation in two-player mode).
+* **Local mode for 2–4 players** – pass-and-play gameplay with a phone handoff screen between turns.
+* **Manual word approval** – multi-step modal allowing players to accept words missing from the dictionary (separate checks for the main word, cross-words, and next-player confirmation in local mode).
 * **Tile exchange** – swap selected rack tiles for the same number from the bag, ending the turn.
 * **Hint system** – previews a suggested move on the board and allows confirming it on a second click.
-* **State persistence** – ongoing matches are saved automatically in `localStorage`.
+* **State persistence** – ongoing two-to-four-player and Solo vs Bot matches are saved automatically in `localStorage`.
 * **Controls and UI** – keyboard typing, tap-to-place, and drag-and-drop support, light and dark themes, and mobile layout support.
 
 ## Tech stack

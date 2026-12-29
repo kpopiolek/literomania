@@ -5,6 +5,14 @@ export const START_POSITION: Coordinate = { row: 7, col: 7 }
 export const STARTING_POSITION = START_POSITION
 export const RACK_SIZE = 16
 export const MAX_RACK_TILES = 14
+export const SHORT_RACK_TILES = 7
+
+export function getRackTileLimit(playerCount: number): number {
+  if (!Number.isInteger(playerCount) || playerCount < 2 || playerCount > 4) {
+    throw new RangeError('Gra wymaga od 2 do 4 graczy.')
+  }
+  return playerCount <= 2 ? MAX_RACK_TILES : SHORT_RACK_TILES
+}
 
 const tripleWordPositions: ReadonlyArray<readonly [number, number]> = [
   [0, 0], [0, 7], [0, 14],

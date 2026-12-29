@@ -2,7 +2,28 @@ import { describe, expect, it } from 'vitest'
 import { createInitialGameState } from './setup.ts'
 
 describe('initial game setup', () => {
-  it('deals 14 tiles to each of two players and leaves 70 in the bag', () => {
+  it.each([2, 3, 4])('deals the correct number of tiles to each of %i players', (playerCount) => {
+    const names = Array.from({ length: playerCount }, (_, index) => `Gracz ${index + 1}`)
+    const state = createInitialGameState(names, () => 0.5)
+    const rackTileLimit = playerCount === 2 ? 14 : 7
+
+    expect(state.players.map((player) => player.name)).toEqual(names)
+    expect(state.players.every((player) => player.rack.filter(Boolean).length === rackTileLimit)).toBe(true)
+    expect(state.bag).toHaveLength(98 - playerCount * rackTileLimit)
+    expect(state.players.every((player) =>
+      player.rack.filter((tile, index) => tile && index === 7).length === 0,
+    )).toBe(true)
+    const tileIds = [
+      ...state.players.flatMap((player) =>
+        player.rack.flatMap((tile) => tile ? [tile.id] : []),
+      ),
+      ...state.bag.map((tile) => tile.id),
+    ]
+    expect(tileIds).toHaveLength(98)
+    expect(new Set(tileIds).size).toBe(98)
+  })
+
+  it('creates the initial two-player state with fixed rack slots', () => {
     const state = createInitialGameState(['Ala', 'Ola'], () => 0.5)
 
     expect(state.players.map((player) => player.name)).toEqual(['Ala', 'Ola'])
@@ -39,6 +60,11 @@ describe('initial game setup', () => {
 
     expect(tileIds).toHaveLength(98)
     expect(new Set(tileIds).size).toBe(tileIds.length)
+  })
+
+  it('rejects player counts outside two through four', () => {
+    expect(() => createInitialGameState(['Ala'])).toThrow(RangeError)
+    expect(() => createInitialGameState(['Ala', 'Ola', 'Ewa', 'Jan', 'Iga'])).toThrow(RangeError)
   })
 
   it('is deterministic with the same RNG and does not mutate player names', () => {

@@ -28,6 +28,8 @@
   --danger: #f09a91;
   --player-one: #62a9ed;
   --player-two: #ed737a;
+  --player-three: #71c987;
+  --player-four: #f1c95a;
   --point-1: #ddd7bd;
   --point-2: #e3c88e;
   --point-3: #dfad7a;
@@ -50,6 +52,10 @@
   --premium-3w: #d8898d;
   --premium-start: #a7c7a6;
   --danger: #a1323a;
+  --player-one: #2467a4;
+  --player-two: #b2363d;
+  --player-three: #2b7542;
+  --player-four: #8a5a00;
 }
 
 body {
@@ -281,6 +287,7 @@ button:focus-visible {
 .new-game-panels {
   display: grid;
   min-width: 0;
+  min-height: 82px;
 }
 
 .new-game-panel {
@@ -406,32 +413,45 @@ button:focus-visible {
 }
 
 .score-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
   min-height: 22px;
-  align-items: center;
-  justify-content: space-between;
   padding-inline: 3px;
 }
 
 .player-score {
   display: flex;
   min-width: 0;
+  min-height: 24px;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: space-between;
   gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
   white-space: nowrap;
 }
 
-.player-one {
+.player-score.player-1 {
   color: var(--player-one);
 }
 
-.player-two {
+.player-score.player-2 {
   color: var(--player-two);
 }
 
+.player-score.player-3 {
+  color: var(--player-three);
+}
+
+.player-score.player-4 {
+  color: var(--player-four);
+}
+
 .player-score.player-active {
-  text-shadow: 0 0 9px currentColor;
+  border-color: currentColor;
+  background: var(--surface);
 }
 
 .player-name {
@@ -586,6 +606,22 @@ main {
 
 .board-viewport.active-player-2 {
   border-color: var(--player-two);
+}
+
+.board-viewport.active-player-3 {
+  border-color: var(--player-three);
+}
+
+.board-viewport.active-player-4 {
+  border-color: var(--player-four);
+}
+
+.board-cell.tile-last-move.player-3 {
+  box-shadow: inset 0 0 0 2px var(--player-three);
+}
+
+.board-cell.tile-last-move.player-4 {
+  box-shadow: inset 0 0 0 2px var(--player-four);
 }
 
 .board-viewport.is-panning {
@@ -885,10 +921,57 @@ main {
 
 .rack-grid {
   display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.rack-grid-double {
   grid-template-columns: repeat(8, minmax(0, 1fr));
   grid-template-rows: repeat(2, auto);
   column-gap: 6px;
   row-gap: 9px;
+}
+
+.handoff-panel {
+  display: grid;
+  min-height: 92px;
+  justify-items: center;
+  align-content: center;
+  gap: 7px;
+  padding: 8px;
+  border: 1px solid var(--handoff-accent, var(--line));
+  border-radius: 7px;
+  background: var(--surface);
+  text-align: center;
+}
+
+.handoff-player-1 {
+  --handoff-accent: var(--player-one);
+}
+
+.handoff-player-2 {
+  --handoff-accent: var(--player-two);
+}
+
+.handoff-player-3 {
+  --handoff-accent: var(--player-three);
+}
+
+.handoff-player-4 {
+  --handoff-accent: var(--player-four);
+}
+
+.handoff-panel strong {
+  color: var(--handoff-accent, var(--ink));
+  font-size: 15px;
+}
+
+.handoff-last-move {
+  max-width: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.25;
 }
 
 .rack-slot {
@@ -966,6 +1049,10 @@ main {
   flex: 0 0 auto;
   flex-direction: column;
   gap: 5px;
+}
+
+.action-grid[aria-hidden="true"] {
+  display: none;
 }
 
 .action-row {

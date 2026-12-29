@@ -42,17 +42,24 @@ describe('rack operations', () => {
     expect(swapRackSlots(rack, 2, 8)[2]).toBe(second)
   })
 
-  it('draws only to the 14-tile hand limit', () => {
+  it.each([
+    { playerCount: 2, rackTileLimit: 14 },
+    { playerCount: 3, rackTileLimit: 7 },
+    { playerCount: 4, rackTileLimit: 7 },
+  ])('draws to the $rackTileLimit-tile hand limit for $playerCount players', ({
+    playerCount,
+    rackTileLimit,
+  }) => {
     const rack = createEmptyRack()
     const tiles = createTileBag()
     rack[0] = tiles[0]
     rack[1] = tiles[1]
     rack[2] = tiles[2]
 
-    const result = refillRack(rack, tiles.slice(3, 20))
+    const result = refillRack(rack, tiles.slice(3, 20), playerCount)
 
-    expect(result.rack.filter((tile) => tile !== null)).toHaveLength(14)
-    expect(result.remainingBag).toHaveLength(6)
+    expect(result.rack.filter((tile) => tile !== null)).toHaveLength(rackTileLimit)
+    expect(result.remainingBag).toHaveLength(17 - (rackTileLimit - 3))
   })
 
   it('shuffles occupied tiles while preserving empty slot positions', () => {

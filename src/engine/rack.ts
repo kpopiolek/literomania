@@ -1,10 +1,11 @@
-import { MAX_RACK_TILES, createEmptyRack } from './config.ts'
+import { createEmptyRack, getRackTileLimit } from './config.ts'
 import { drawTiles, shuffleBag } from './bag.ts'
 import type { Rack, Tile } from './types.ts'
 
 export function refillRack(
   rack: Rack,
   bag: Tile[],
+  playerCount = 2,
 ): { rack: Rack; remainingBag: Tile[] } {
   const nextRack = [...rack] as Rack
   const emptySlots = nextRack.reduce<number[]>((slots, tile, index) => {
@@ -15,7 +16,7 @@ export function refillRack(
     (count, tile) => count + (tile === null ? 0 : 1),
     0,
   )
-  const missingCount = Math.max(0, MAX_RACK_TILES - occupiedCount)
+  const missingCount = Math.max(0, getRackTileLimit(playerCount) - occupiedCount)
   const { drawn, remainingBag } = drawTiles(bag, missingCount)
 
   drawn.forEach((tile, index) => {

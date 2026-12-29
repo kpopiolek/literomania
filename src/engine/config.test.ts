@@ -5,9 +5,11 @@ import {
   MAX_RACK_TILES,
   POLISH_TILE_DISTRIBUTION,
   RACK_SIZE,
+  SHORT_RACK_TILES,
   createEmptyBoard,
   createEmptyRack,
   createTileBag,
+  getRackTileLimit,
 } from './config.ts'
 
 describe('engine configuration', () => {
@@ -19,11 +21,13 @@ describe('engine configuration', () => {
     expect(BOARD_SIZE).toBe(15)
   })
 
-  it('creates a 16-slot rack with a 14-tile hand limit', () => {
+  it('creates a 16-slot rack and applies player-count hand limits', () => {
     const rack = createEmptyRack()
 
     expect(RACK_SIZE).toBe(16)
     expect(MAX_RACK_TILES).toBe(14)
+    expect(SHORT_RACK_TILES).toBe(7)
+    expect([2, 3, 4].map(getRackTileLimit)).toEqual([14, 7, 7])
     expect(rack).toHaveLength(16)
   })
 
