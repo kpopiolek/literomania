@@ -4,6 +4,7 @@ import {
   parseDictionary,
   type WordDictionary,
 } from './engine/dictionary.ts'
+import { createUtf8ByteDictionary } from './dictionary/byte-dictionary.ts'
 import { BOT_DIFFICULTIES, findBotMove, type BotDifficulty } from './engine/bot.ts'
 import { analyzeMove, commitMove, exchangeTiles, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
@@ -142,6 +143,7 @@ let pinchInteraction: PinchInteraction | null = null
 const boardPointers = new Map<number, BoardPointer>()
 let suppressNextClick = false
 let commonDictionary: Set<string> | null = null
+let extendedDictionary: WordDictionary | null = null
 let profanityDictionary: Set<string> | null = null
 let dictionary: WordDictionary | null = null
 let dictionaryStatus = 'Słownik ładuje się'
@@ -619,6 +621,12 @@ function renderMoveApproval(): string {
 }
 
 function commitProposedMove(proposal: MoveProposal): void {
+  if (!dictionary) {
+    validationStatus = 'Nie można zweryfikować słownika — ruch nie został zatwierdzony.'
+    render()
+    return
+  }
+
   lastMove = makeLastMove(proposal, getCurrentPlayer().id)
   gameState = commitMove(gameState, proposal)
   clearHint()
@@ -636,7 +644,8 @@ function commitProposedMove(proposal: MoveProposal): void {
 
 function beginMoveApproval(proposal: MoveProposal): void {
   if (!dictionary) {
-    commitProposedMove(proposal)
+    validationStatus = 'Nie można zweryfikować słownika — ruch nie został zatwierdzony.'
+    render()
     return
   }
 
@@ -692,9 +701,9 @@ function rejectPendingMove(): void {
 }
 
 function rebuildDictionary(): void {
-  dictionary = commonDictionary
+  dictionary = extendedDictionary
     ? createValidationDictionary(
-        commonDictionary,
+        extendedDictionary,
         profanityDictionary ?? new Set<string>(),
       )
     : null
@@ -712,8 +721,11 @@ async function loadCommonDictionary(): Promise<void> {
     }
     commonDictionary = parsed
     rebuildDictionary()
-    dictionaryStatus = 'Ładowanie słownika wulgaryzmów'
-    void loadProfanityDictionary()
+    dictionaryStatus = extendedDictionary
+      ? profanityDictionary
+        ? 'Słownik aktywny'
+        : 'Ładowanie słownika wulgaryzmów'
+      : 'Ładowanie słownika rozszerzonego'
   } catch (error) {
     commonDictionary = null
     rebuildDictionary()
@@ -722,6 +734,30 @@ async function loadCommonDictionary(): Promise<void> {
   }
   render()
   runBotTurn()
+}
+
+async function loadExtendedDictionary(): Promise<void> {
+  try {
+    const response = await fetch('/dictionary-extended.txt')
+    if (!response.ok) {
+      throw new Error(`Odpowiedź HTTP ${response.status}`)
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.length === 0) {
+      throw new Error('Plik słownika rozszerzonego jest pusty.')
+    }
+    extendedDictionary = createUtf8ByteDictionary(bytes)
+    rebuildDictionary()
+    dictionaryStatus = profanityDictionary
+      ? 'Słownik aktywny'
+      : 'Ładowanie słownika wulgaryzmów'
+  } catch (error) {
+    extendedDictionary = null
+    rebuildDictionary()
+    dictionaryStatus = 'Walidacja wyłączona'
+    console.error('Nie udało się załadować /dictionary-extended.txt.', error)
+  }
+  render()
 }
 
 async function loadProfanityDictionary(): Promise<void> {
@@ -737,11 +773,15 @@ async function loadProfanityDictionary(): Promise<void> {
     const parsed = parseDictionary(await response.text())
     profanityDictionary = parsed
     rebuildDictionary()
-    dictionaryStatus = 'Słownik aktywny'
+    dictionaryStatus = extendedDictionary
+      ? 'Słownik aktywny'
+      : commonDictionary
+        ? 'Ładowanie słownika rozszerzonego'
+        : 'Walidacja wyłączona'
   } catch (error) {
     rebuildDictionary()
-    dictionaryStatus = commonDictionary
-      ? 'Używany tylko słownik podstawowy'
+    dictionaryStatus = extendedDictionary
+      ? 'Używany słownik rozszerzony'
       : 'Walidacja wyłączona'
     console.error('Nie udało się załadować /dictionary-profanity.txt.', error)
   }
@@ -1567,3 +1607,5 @@ appRoot.addEventListener('cancel', (event) => {
 render()
 if (!restoredSave) persistGameState()
 void loadCommonDictionary()
+void loadExtendedDictionary()
+void loadProfanityDictionary()
