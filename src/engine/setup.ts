@@ -5,13 +5,14 @@ import type { GameState, Player } from './types.ts'
 export function createInitialGameState(
   playerNames: string[],
   rng: () => number = Math.random,
+  options: { includeBlanks?: boolean } = {},
 ): GameState {
   if (playerNames.length < 2 || playerNames.length > 4) {
     throw new RangeError('Gra wymaga od 2 do 4 graczy.')
   }
 
   const rackTileLimit = getRackTileLimit(playerNames.length)
-  let bag = createShuffledTileBag(rng)
+  let bag = createShuffledTileBag(rng, options.includeBlanks ?? false)
   const players: Player[] = playerNames.map((name, index) => {
     const { drawn, remainingBag } = drawTiles(bag, rackTileLimit)
     bag = remainingBag

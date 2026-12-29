@@ -20,6 +20,7 @@
   --surface-muted: #17263a;
   --tile-ink: #28313a;
   --tile-border: #8d795c;
+  --blank-tile: #e5e0c8;
   --premium-2l: #315773;
   --premium-3l: #28618b;
   --premium-2w: #63445f;
@@ -46,6 +47,7 @@
   --surface: #e8edf3;
   --surface-soft: #e3eaf2;
   --surface-muted: #e3eaf2;
+  --blank-tile: #f3f0de;
   --premium-2l: #b8d7e8;
   --premium-3l: #6da9d1;
   --premium-2w: #d9b8d0;
@@ -754,6 +756,13 @@ main {
   background-color: var(--point-highest);
 }
 
+.tile.tile-blank {
+  border-style: dotted;
+  border-color: var(--tile-ink);
+  background-color: var(--blank-tile);
+  box-shadow: inset 0 0 0 1px var(--tile-border);
+}
+
 .tile-letter {
   align-self: center;
   transform: translate(-1px, -1px);
@@ -1100,6 +1109,71 @@ main {
   border-radius: 12px;
   background: var(--surface);
   color: var(--ink);
+}
+
+.blank-picker-dialog {
+  width: min(94vw, 420px);
+  max-height: min(86dvh, 620px);
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  overscroll-behavior: contain;
+}
+
+.blank-picker-dialog::backdrop {
+  background: rgb(0 0 0 / 72%);
+}
+
+.blank-picker-content {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+
+.blank-picker-content h2,
+.blank-picker-content p {
+  margin: 0;
+}
+
+.blank-picker-content h2 {
+  font-size: 19px;
+}
+
+.blank-picker-content p {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.letter-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.letter-choice {
+  min-width: 0;
+  min-height: 38px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 750;
+}
+
+.letter-choice.is-selected {
+  border-color: var(--player-one);
+  background: var(--surface-muted);
+  box-shadow: inset 0 0 0 1px var(--player-one);
+}
+
+.blank-picker-cancel {
+  min-height: 42px;
 }
 
 .approval-dialog::backdrop {

@@ -1,4 +1,4 @@
-import { BOARD_SIZE, START_POSITION } from './config.ts'
+import { BOARD_SIZE, POLISH_ALPHABET, START_POSITION } from './config.ts'
 import { drawTiles, shuffleBag } from './bag.ts'
 import type { DictionaryMode, ModeAwareDictionary, WordDictionary } from './dictionary.ts'
 import { refillRack } from './rack.ts'
@@ -109,9 +109,10 @@ function scoreWord(
     const placed = placements.has(coordinateKey(cell))
     const bonus = placed ? board[cell.row][cell.col].bonus : null
 
-    if (bonus === '2L') letterTotal += tile.points * 2
-    else if (bonus === '3L') letterTotal += tile.points * 3
-    else letterTotal += tile.points
+    const points = tile.isBlank ? 0 : tile.points
+    if (bonus === '2L') letterTotal += points * 2
+    else if (bonus === '3L') letterTotal += points * 3
+    else letterTotal += points
   }
 
   let wordMultiplier = 1
@@ -160,6 +161,9 @@ export function analyzeMove(
     if (!tile) {
       return failure('EMPTY_RACK_SLOT', 'Wybrany slot stojaka jest pusty.')
     }
+    if (tile.isBlank && !POLISH_ALPHABET.some((letter) => letter === tile.letter)) {
+      return failure('BLANK_NOT_ASSIGNED', 'Wybierz literę dla blanka.')
+    }
 
     if (!isInBounds(placement)) {
       return failure('OUT_OF_BOUNDS', 'Płytka musi znaleźć się na planszy.')
@@ -175,7 +179,10 @@ export function analyzeMove(
       return failure('OCCUPIED_SQUARE', 'Wybrane pole jest już zajęte.')
     }
 
-    placedTiles.push({ ...placement, tile })
+    placedTiles.push({
+      ...placement,
+      tile: tile.isBlank ? { ...tile, points: 0 } : tile,
+    })
   }
 
   const sameRow = placedTiles.every(({ row }) => row === placedTiles[0].row)
@@ -278,7 +285,10 @@ function getWinnerIds(players: Player[]): string[] {
 }
 
 function getRackPoints(player: Player): number {
-  return player.rack.reduce((total, tile) => total + (tile?.points ?? 0), 0)
+  return player.rack.reduce(
+    (total, tile) => total + (tile && !tile.isBlank ? tile.points : 0),
+    0,
+  )
 }
 
 function settleRackPoints(players: Player[], finishingPlayerId?: string): Player[] {

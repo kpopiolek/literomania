@@ -23,6 +23,27 @@ describe('initial game setup', () => {
     expect(new Set(tileIds).size).toBe(98)
   })
 
+  it.each([2, 3, 4])('adds two blanks to a local game with %i players', (playerCount) => {
+    const names = Array.from({ length: playerCount }, (_, index) => `Gracz ${index + 1}`)
+    const state = createInitialGameState(names, () => 0.5, { includeBlanks: true })
+    const allTiles = [
+      ...state.players.flatMap((player) => player.rack.filter((tile) => tile !== null)),
+      ...state.bag,
+    ]
+
+    expect(allTiles.filter((tile) => tile.isBlank)).toHaveLength(2)
+    expect(allTiles.filter((tile) => tile.isBlank).every((tile) => tile.points === 0)).toBe(true)
+    expect(state.bag).toHaveLength(100 - playerCount * (playerCount === 2 ? 14 : 7))
+  })
+
+  it('keeps the Solo vs Bot bag blank-free by default', () => {
+    const state = createInitialGameState(['Gracz', 'Bot'], () => 0.5)
+    const allTiles = [...state.players.flatMap((player) => player.rack), ...state.bag]
+
+    expect(allTiles.filter((tile) => tile?.isBlank)).toHaveLength(0)
+    expect(allTiles.filter((tile) => tile !== null)).toHaveLength(98)
+  })
+
   it('creates the initial two-player state with fixed rack slots', () => {
     const state = createInitialGameState(['Ala', 'Ola'], () => 0.5)
 

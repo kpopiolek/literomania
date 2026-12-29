@@ -99,6 +99,8 @@ describe('game save serialization', () => {
   it.each([2, 3, 4])('round-trips a local game with %i players and its correct rack size', (count) => {
     const gameState = createInitialGameState(
       Array.from({ length: count }, (_, index) => `Gracz ${index + 1}`),
+      Math.random,
+      { includeBlanks: true },
     )
     gameState.status = 'finished'
     gameState.players[0].score = -3
@@ -108,6 +110,33 @@ describe('game save serialization', () => {
       player.rack.filter(Boolean).length === (count === 2 ? 14 : 7),
     )).toBe(true)
     expect(deserializeGameSave(serializeGameSave(save))).toEqual({ ok: true, save })
+  })
+
+  it('round-trips an unassigned rack blank and an assigned board blank in storage', () => {
+    const records = new Map<string, string>()
+    const storage: GameStorage = {
+      getItem: (key) => records.get(key) ?? null,
+      setItem: (key, value) => { records.set(key, value) },
+      removeItem: (key) => { records.delete(key) },
+    }
+    const save = createSave()
+    save.gameMode = 'two-player'
+    save.gameState.players[0]!.rack[0] = {
+      id: 'BLANK-RACK',
+      letter: ' ',
+      points: 0,
+      isBlank: true,
+    }
+    save.gameState.board[8]![7]!.tile = {
+      id: 'BLANK-BOARD',
+      letter: 'Ł',
+      points: 0,
+      isBlank: true,
+    }
+
+    writeStoredGameSave(storage, 'game', save)
+
+    expect(readStoredGameSave(storage, 'game')).toEqual({ ok: true, save })
   })
 
   it('rejects exchange histories larger than the active rack limit', () => {

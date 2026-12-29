@@ -6,6 +6,11 @@ export const STARTING_POSITION = START_POSITION
 export const RACK_SIZE = 16
 export const MAX_RACK_TILES = 14
 export const SHORT_RACK_TILES = 7
+export const POLISH_ALPHABET = [
+  'A', 'Ą', 'B', 'C', 'Ć', 'D', 'E', 'Ę', 'F', 'G', 'H',
+  'I', 'J', 'K', 'L', 'Ł', 'M', 'N', 'Ń', 'O', 'Ó', 'P',
+  'R', 'S', 'Ś', 'T', 'U', 'W', 'Y', 'Z', 'Ź', 'Ż',
+] as const
 
 export function getRackTileLimit(playerCount: number): number {
   if (!Number.isInteger(playerCount) || playerCount < 2 || playerCount > 4) {
@@ -139,8 +144,8 @@ export const POLISH_TILE_DISTRIBUTION: readonly TileDistributionEntry[] = [
 
 export const TILE_DISTRIBUTION = POLISH_TILE_DISTRIBUTION
 
-export function createTileBag(): Tile[] {
-  return POLISH_TILE_DISTRIBUTION.flatMap(({ letter, points, count }) =>
+export function createTileBag(includeBlanks = false): Tile[] {
+  const tiles = POLISH_TILE_DISTRIBUTION.flatMap(({ letter, points, count }) =>
     Array.from({ length: count }, (_, index) => ({
       id: `${letter}-${index + 1}`,
       letter,
@@ -148,4 +153,15 @@ export function createTileBag(): Tile[] {
       isBlank: false,
     })),
   )
+  if (!includeBlanks) return tiles
+
+  return [
+    ...tiles,
+    ...Array.from({ length: 2 }, (_, index) => ({
+      id: `BLANK-${index + 1}`,
+      letter: ' ',
+      points: 0,
+      isBlank: true,
+    })),
+  ]
 }

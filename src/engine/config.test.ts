@@ -4,6 +4,7 @@ import {
   BOARD_SIZE,
   MAX_RACK_TILES,
   POLISH_TILE_DISTRIBUTION,
+  POLISH_ALPHABET,
   RACK_SIZE,
   SHORT_RACK_TILES,
   createEmptyBoard,
@@ -89,6 +90,20 @@ describe('engine configuration', () => {
     )
 
     expect(configuredCount).toBe(98)
+    expect(createTileBag()).toHaveLength(98)
+  })
+
+  it('creates exactly two zero-point blanks only when requested', () => {
+    const bag = createTileBag(true)
+    const blanks = bag.filter((tile) => tile.isBlank)
+
+    expect(POLISH_ALPHABET).toHaveLength(32)
+    expect(POLISH_ALPHABET.some((letter) => ['Q', 'V', 'X'].includes(letter))).toBe(false)
+    expect(blanks).toHaveLength(2)
+    expect(blanks.every((tile) =>
+      tile.letter === ' ' && tile.points === 0,
+    )).toBe(true)
+    expect(new Set(bag.map((tile) => tile.id)).size).toBe(100)
     expect(createTileBag()).toHaveLength(98)
   })
 

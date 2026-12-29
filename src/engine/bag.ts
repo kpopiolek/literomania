@@ -26,6 +26,9 @@ export function drawTiles(
   return { drawn, remainingBag: bag.slice(drawn.length) }
 }
 
-export function createShuffledTileBag(rng: () => number = Math.random): Tile[] {
-  return shuffleBag(createTileBag(), rng)
+export function createShuffledTileBag(
+  rng: () => number = Math.random,
+  includeBlanks = false,
+): Tile[] {
+  return shuffleBag(createTileBag(includeBlanks), rng)
 }

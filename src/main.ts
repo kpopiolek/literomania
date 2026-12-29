@@ -5,11 +5,20 @@ import {
   type WordDictionary,
 } from './engine/dictionary.ts'
 import { createUtf8ByteDictionary } from './dictionary/byte-dictionary.ts'
-import { BOT_DIFFICULTIES, findBotMove, type BotDifficulty } from './engine/bot.ts'
-import { getRackTileLimit } from './engine/config.ts'
+import { BOT_DIFFICULTIES, type BotDifficulty } from './engine/bot.ts'
+import { findBotMoveWithoutBlanks } from './bot-safety.ts'
+import { getRackTileLimit, POLISH_ALPHABET } from './engine/config.ts'
 import { analyzeMove, commitMove, exchangeTiles, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
+import {
+  createBoardCursorState,
+  resetBoardCursorState,
+  selectBoardCell,
+  setBoardCursor,
+  type BoardCursor,
+} from './board-cursor.ts'
+import { removeDraftPlacement, type DraftPlacement } from './draft-placement.ts'
 import {
   findUnknownMoveWords,
   getHintRackIndexes,
@@ -28,20 +37,9 @@ import type {
   GameState,
   MoveAnalysisResult,
   MoveProposal,
+  Tile,
   TilePlacement,
 } from './engine/types.ts'
-
-interface DraftPlacement {
-  row: number
-  col: number
-  tileId: string
-}
-
-interface BoardCursor {
-  row: number
-  col: number
-  direction: 'right' | 'down'
-}
 
 type ThemePreference = 'light' | 'dark'
 type ApprovalStep = 'main' | 'cross' | 'opponent'
@@ -122,7 +120,7 @@ function createGameState(mode: GameMode, playerCount = 2): GameState {
   const names = mode === 'solo'
     ? ['Gracz', 'Bot']
     : Array.from({ length: playerCount }, (_, index) => `Gracz ${index + 1}`)
-  return createInitialGameState(names)
+  return createInitialGameState(names, Math.random, { includeBlanks: mode === 'two-player' })
 }
 
 let gameState = restoredSave?.gameState ?? createGameState(gameMode)
@@ -132,7 +130,8 @@ let draftStartCursor: BoardCursor | null = null
 let selectedTileId: string | null = null
 let exchangeMode = false
 let exchangeIndexes: number[] = []
-let boardCursor: BoardCursor | null = null
+let boardCursorState = createBoardCursorState()
+let blankPickerTileId: string | null = null
 let botThinking = false
 let botStatus = ''
 let botTurnRequestId = 0
@@ -206,6 +205,10 @@ function getCurrentPlayer(): GameState['players'][number] {
   return player
 }
 
+function updateBoardCursor(cursor: BoardCursor | null): void {
+  boardCursorState = setBoardCursor(boardCursorState, cursor)
+}
+
 function getRackPlayer(): GameState['players'][number] {
   if (gameMode === 'solo') {
     const player = gameState.players[0]
@@ -247,9 +250,10 @@ function resetGame(mode: GameMode = gameMode, playerCount = newGamePlayerCount):
   draftPlacements = []
   draftStartCursor = null
   selectedTileId = null
+  blankPickerTileId = null
   exchangeMode = false
   exchangeIndexes = []
-  boardCursor = null
+  boardCursorState = resetBoardCursorState()
   boardScale = 1
   persistGameState()
   render()
@@ -273,9 +277,10 @@ function resumeGame(save: GameSave): void {
   draftPlacements = []
   draftStartCursor = null
   selectedTileId = null
+  blankPickerTileId = null
   exchangeMode = false
   exchangeIndexes = []
-  boardCursor = null
+  boardCursorState = resetBoardCursorState()
   boardScale = 1
   render()
   runBotTurn()
@@ -285,14 +290,27 @@ function getDraftAnalysis(checkDictionary = true): MoveAnalysisResult | null {
   if (draftPlacements.length === 0) return null
 
   const rack = getCurrentPlayer().rack
-  const placements: TilePlacement[] = draftPlacements.map(({ row, col, tileId }) => {
+  const rackWithAssignments = [...rack] as typeof rack
+  const placements: TilePlacement[] = draftPlacements.map(({ row, col, tileId, assignedLetter }) => {
     const rackIndex = rack.findIndex((tile) => tile?.id === tileId)
     if (rackIndex < 0) throw new Error(`Brak płytki ${tileId} na stojaku.`)
+    const tile = rackWithAssignments[rackIndex]
+    if (tile?.isBlank && assignedLetter) {
+      rackWithAssignments[rackIndex] = { ...tile, letter: assignedLetter, points: 0 }
+    }
     return { row, col, rackIndex }
   })
 
+  const analysisState: GameState = {
+    ...gameState,
+    players: gameState.players.map((player, index) =>
+      index === gameState.currentPlayerIndex
+        ? { ...player, rack: rackWithAssignments }
+        : player,
+    ),
+  }
   return analyzeMove(
-    gameState,
+    analysisState,
     placements,
     checkDictionary && dictionary ? { dictionary } : undefined,
   )
@@ -303,6 +321,10 @@ function getPointClass(points: number, letter: string): string {
   if (points >= 6) return 'points-6-9'
   if (points === 5) return 'points-5'
   return `points-${points}`
+}
+
+function getTileLabel(tile: Tile): string {
+  return tile.isBlank && tile.letter === ' ' ? '◇' : tile.letter
 }
 
 function renderBoard(analysis: MoveAnalysisResult | null): string {
@@ -324,11 +346,14 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
       const hintedPlacement = hintProposal?.placements.find(
         (placement) => placement.row === row && placement.col === col,
       )
-      const tile = draft
+      const rackTile = draft
         ? draft.tileId === draggingDraftTileId
           ? null
           : rack.find((rackTile) => rackTile?.id === draft.tileId) ?? null
         : hintedPlacement?.tile ?? square.tile
+      const tile = draft?.assignedLetter && rackTile?.isBlank
+        ? { ...rackTile, letter: draft.assignedLetter, points: 0 }
+        : rackTile
       const isHint = !draft && hintedPlacement !== undefined && square.tile === null
       const isStart = row === 7 && col === 7
       const bonusClass = isStart
@@ -340,22 +365,22 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
         ? ` tile-last-move player-${lastMovePlayerIndex + 1}`
         : ''
       const tileClass = tile
-        ? `tile ${getPointClass(tile.points, tile.letter)} ${draft ? 'tile-draft' : isHint ? 'tile-hint' : 'tile-committed'}${lastMoveClass}`
+        ? `tile ${getPointClass(tile.points, tile.letter)}${tile.isBlank ? ' tile-blank' : ''} ${draft ? 'tile-draft' : isHint ? 'tile-hint' : 'tile-committed'}${lastMoveClass}`
         : ''
-      const cursorClass = boardCursor?.row === row && boardCursor.col === col
+      const cursorClass = boardCursorState.cursor?.row === row && boardCursorState.cursor.col === col
         ? 'board-cell-cursor'
         : ''
       const content = tile
-        ? `<span class="tile-letter">${escapeHtml(tile.letter)}</span><span class="tile-points">${tile.points}</span>`
+        ? `<span class="tile-letter">${escapeHtml(getTileLabel(tile))}</span><span class="tile-points">${tile.points}</span>`
         : `<span class="square-label">${isStart ? '★' : square.bonus ?? ''}</span>`
       const cursor = cursorClass
-        ? `<span class="cursor-marker" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="${boardCursor?.direction === 'right' ? 'M4 12h15m-6-6 6 6-6 6' : 'M12 4v15m-6-6 6 6 6-6'}" /></svg></span>`
+        ? `<span class="cursor-marker" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="${boardCursorState.cursor?.direction === 'right' ? 'M4 12h15m-6-6 6 6-6 6' : 'M12 4v15m-6-6 6 6 6-6'}" /></svg></span>`
         : ''
       const scoreBadge = lastDraft?.row === row && lastDraft.col === col && analysis?.ok
         ? `<span class="draft-score-badge" aria-label="Suma ruchu +${analysis.proposal.totalScore}">+${analysis.proposal.totalScore}</span>`
         : ''
       const tileDescription = tile
-        ? `, ${draft ? 'tymczasowa płytka' : isHint ? 'proponowana płytka' : 'zatwierdzona płytka'} ${tile.letter}, ${tile.points} pkt`
+        ? `, ${tile.isBlank ? 'blank ' : ''}${draft ? 'tymczasowa płytka' : isHint ? 'proponowana płytka' : 'zatwierdzona płytka'} ${tile.letter}, ${tile.points} pkt`
         : square.bonus
           ? `, premia ${square.bonus}`
           : isStart
@@ -393,10 +418,10 @@ function renderRack(): string {
       ? selected ? ', zaznaczona do wymiany' : ''
       : selected ? ', zaznaczony' : ''
     const tileContent = visibleTile
-      ? `<span class="tile-letter">${escapeHtml(visibleTile.letter)}</span><span class="tile-points">${visibleTile.points}</span>`
+      ? `<span class="tile-letter">${escapeHtml(getTileLabel(visibleTile))}</span><span class="tile-points">${visibleTile.points}</span>`
       : ''
 
-    return `<button type="button" class="rack-slot ${visibleTile ? `tile ${getPointClass(visibleTile.points, visibleTile.letter)}` : 'rack-slot-empty'}${selected ? ' rack-slot-selected' : ''}${hinted ? ' rack-slot-hinted' : ''}" data-rack-index="${index}" aria-label="Slot ${index + 1}${visibleTile ? `, ${visibleTile.letter}, ${visibleTile.points} pkt` : ', pusty'}${hinted ? ', użyta w podpowiedzi' : ''}${selectedLabel}" ${disabled ? 'disabled' : ''}>${tileContent}</button>`
+    return `<button type="button" class="rack-slot ${visibleTile ? `tile ${getPointClass(visibleTile.points, visibleTile.letter)}${visibleTile.isBlank ? ' tile-blank' : ''}` : 'rack-slot-empty'}${selected ? ' rack-slot-selected' : ''}${hinted ? ' rack-slot-hinted' : ''}" data-rack-index="${index}" aria-label="Slot ${index + 1}${visibleTile ? `, ${visibleTile.isBlank ? 'blank' : visibleTile.letter}, ${visibleTile.points} pkt` : ', pusty'}${hinted ? ', użyta w podpowiedzi' : ''}${selectedLabel}" ${disabled ? 'disabled' : ''}>${tileContent}</button>`
   }).join('')
 }
 
@@ -655,6 +680,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
       </footer>
     </main>
     ${renderMoveApproval()}
+    ${renderBlankPicker()}
     <dialog class="instructions-dialog" data-instructions-dialog aria-labelledby="instructions-title">
       <div class="instructions-content">
         <header class="instructions-header">
@@ -665,7 +691,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           <section class="instructions-section">
             <h3>Zasady gry</h3>
             <p><strong>Cel gry</strong> – układanie na planszy 15×15 powiązanych ze sobą polskich słów z płytek na stojaku i zdobycie większej liczby punktów niż przeciwnik (bot lub drugi gracz).</p>
-            <p><strong>Stojak</strong> – gracze mają 14 płytek przy 2 graczach i 7 płytek przy 3–4 graczach.</p>
+            <p><strong>Stojak</strong> – gracze mają 14 płytek przy 2 graczach i 7 płytek przy 3–4 graczach. Gra lokalna zawiera dwa blanki; Solo vs Bot nie zawiera blanków.</p>
             <p><strong>Pierwszy ruch</strong> – pierwsze słowo musi składać się z co najmniej dwóch liter, leżeć poziomo lub pionowo i przechodzić przez środkowe pole planszy.</p>
           </section>
 
@@ -704,6 +730,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
             <h3>Sterowanie</h3>
             <ul>
               <li><strong>Układanie liter</strong> – kliknij pole na planszy, żeby ustawić kursor (ponowne kliknięcie zmienia kierunek: poziomo/pionowo), a potem wybieraj litery ze stojaka lub wpisuj je z klawiatury. Płytki możesz też przeciągać bezpośrednio na planszę.</li>
+              <li><strong>Blanki</strong> – po położeniu wybierz jedną z 32 polskich liter. Blank ma 0 pkt także na premii literowej, ale aktywuje premię słowną; anulowanie wyboru oddaje go na stojak.</li>
               <li><strong>Cofnij</strong> – zwraca płytki z bieżącej tury na stojak i przywraca kursor na pole startowe.</li>
               <li><strong>Mieszaj</strong> – miesza kolejność płytek na stojaku.</li>
               <li><strong>Wymień</strong> – wybierz płytki do wymiany z woreczkiem i potwierdź; wymiana kończy turę.</li>
@@ -726,6 +753,10 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   }
   if (pendingMoveApproval) {
     const dialog = appRoot.querySelector<HTMLDialogElement>('[data-approval-dialog]')
+    if (dialog && !dialog.open) dialog.showModal()
+  }
+  if (blankPickerTileId) {
+    const dialog = appRoot.querySelector<HTMLDialogElement>('[data-blank-picker]')
     if (dialog && !dialog.open) dialog.showModal()
   }
 }
@@ -764,6 +795,46 @@ function renderMoveApproval(): string {
   `
 }
 
+function renderBlankPicker(): string {
+  const placement = draftPlacements.find(({ tileId }) => tileId === blankPickerTileId)
+  if (!blankPickerTileId || !placement) return ''
+  const tile = getCurrentPlayer().rack.find((candidate) => candidate?.id === blankPickerTileId)
+  if (!tile?.isBlank) return ''
+
+  return `
+    <dialog class="blank-picker-dialog" data-blank-picker aria-labelledby="blank-picker-title">
+      <div class="blank-picker-content">
+        <h2 id="blank-picker-title">Wybierz literę dla blanka</h2>
+        <p>Blank zawsze ma wartość 0 pkt. Anulowanie cofnie go na stojak.</p>
+        <div class="letter-choice-grid" role="group" aria-label="Polski alfabet">
+          ${POLISH_ALPHABET.map((letter) =>
+            `<button type="button" class="button letter-choice${placement.assignedLetter === letter ? ' is-selected' : ''}" data-blank-letter="${letter}" aria-label="Przypisz literę ${letter}">${letter}</button>`,
+          ).join('')}
+        </div>
+        <button type="button" class="button blank-picker-cancel" data-blank-cancel>Anuluj i cofnij blank</button>
+      </div>
+    </dialog>
+  `
+}
+
+function cancelBlankSelection(): void {
+  const tileId = blankPickerTileId
+  if (!tileId) return
+  const placement = draftPlacements.find((draft) => draft.tileId === tileId)
+  if (placement) {
+    const direction = boardCursorState.cursor?.direction ??
+      draftStartCursor?.direction ??
+      boardCursorState.preferredDirection
+    updateBoardCursor({ row: placement.row, col: placement.col, direction })
+  }
+  draftPlacements = removeDraftPlacement(draftPlacements, tileId)
+  if (draftPlacements.length === 0) draftStartCursor = null
+  blankPickerTileId = null
+  clearHint()
+  validationStatus = ''
+  render()
+}
+
 function commitProposedMove(proposal: MoveProposal): void {
   if (!dictionary) {
     validationStatus = 'Nie można zweryfikować słownika — ruch nie został zatwierdzony.'
@@ -781,7 +852,8 @@ function commitProposedMove(proposal: MoveProposal): void {
   draftPlacements = []
   draftStartCursor = null
   selectedTileId = null
-  boardCursor = null
+  boardCursorState = resetBoardCursorState()
+  blankPickerTileId = null
   botStatus = ''
   persistGameState()
   render()
@@ -945,7 +1017,7 @@ function runBotTurn(): void {
   render()
 
   window.setTimeout(() => {
-    void findBotMove(turnState, {
+    void findBotMoveWithoutBlanks(turnState, {
       dictionary: commonDictionary ?? new Set<string>(),
       strategy: 'casual',
       difficulty: botDifficulty,
@@ -975,7 +1047,8 @@ function runBotTurn(): void {
       draftPlacements = []
       draftStartCursor = null
       selectedTileId = null
-      boardCursor = null
+      boardCursorState = resetBoardCursorState()
+      blankPickerTileId = null
       botTurnRequestId += 1
       persistGameState()
       render()
@@ -989,7 +1062,8 @@ function runBotTurn(): void {
       draftPlacements = []
       draftStartCursor = null
       selectedTileId = null
-      boardCursor = null
+      boardCursorState = resetBoardCursorState()
+      blankPickerTileId = null
       botTurnRequestId += 1
       persistGameState()
       render()
@@ -1019,7 +1093,7 @@ async function showHint(): Promise<void> {
   render()
 
   try {
-    const result = await findBotMove(turnState, {
+    const result = await findBotMoveWithoutBlanks(turnState, {
       dictionary: activeDictionary,
       difficulty: 'Mistrz',
       bestScoreOnly: true,
@@ -1141,17 +1215,27 @@ function placeDraftTile(tileId: string, row: number, col: number): void {
 
   const existingIndex = draftPlacements.findIndex((placement) => placement.tileId === tileId)
   if (existingIndex < 0 && draftPlacements.length === 0) {
-    draftStartCursor = boardCursor
-      ? { ...boardCursor }
-      : { row, col, direction: 'right' }
+    draftStartCursor = boardCursorState.cursor
+      ? { ...boardCursorState.cursor }
+      : { row, col, direction: boardCursorState.preferredDirection }
   }
   clearHint()
   validationStatus = ''
-  const placement = { row, col, tileId }
+  const rackTile = getCurrentPlayer().rack.find((tile) => tile?.id === tileId)
+  if (!rackTile) throw new Error(`Brak płytki ${tileId} na stojaku.`)
+  const placement = {
+    row,
+    col,
+    tileId,
+    assignedLetter: rackTile.isBlank
+      ? draftPlacements[existingIndex]?.assignedLetter ?? null
+      : null,
+  }
   draftPlacements = existingIndex < 0
     ? [...draftPlacements, placement]
     : draftPlacements.map((existing, index) => index === existingIndex ? placement : existing)
   selectedTileId = null
+  if (rackTile.isBlank) blankPickerTileId = tileId
 }
 
 function moveDraftToRack(tileId: string, rackIndex: number): void {
@@ -1161,21 +1245,23 @@ function moveDraftToRack(tileId: string, rackIndex: number): void {
   if (sourceIndex !== rackIndex) {
     updateCurrentRack(swapRackSlots(rack, sourceIndex, rackIndex))
   }
-  draftPlacements = draftPlacements.filter((placement) => placement.tileId !== tileId)
+  draftPlacements = removeDraftPlacement(draftPlacements, tileId)
+  if (blankPickerTileId === tileId) blankPickerTileId = null
   if (draftPlacements.length === 0) draftStartCursor = null
   clearHint()
   selectedTileId = null
 }
 
 function undoAutoPlacement(): boolean {
-  if (!boardCursor || draftPlacements.length === 0 || isBotTurn() || botThinking) {
+  const cursor = boardCursorState.cursor
+  if (!cursor || draftPlacements.length === 0 || isBotTurn() || botThinking) {
     return false
   }
 
-  const rowStep = boardCursor.direction === 'down' ? 1 : 0
-  const colStep = boardCursor.direction === 'right' ? 1 : 0
-  let row = boardCursor.row
-  let col = boardCursor.col
+  const rowStep = cursor.direction === 'down' ? 1 : 0
+  const colStep = cursor.direction === 'right' ? 1 : 0
+  let row = cursor.row
+  let col = cursor.col
   const cursorHasDraft = draftPlacements.some(
     (placement) => placement.row === row && placement.col === col,
   )
@@ -1189,8 +1275,11 @@ function undoAutoPlacement(): boolean {
       (placement) => placement.row === row && placement.col === col,
     )
     if (draftIndex >= 0) {
-      draftPlacements = draftPlacements.filter((_, index) => index !== draftIndex)
-      boardCursor = { row, col, direction: boardCursor.direction }
+      const removedPlacement = draftPlacements[draftIndex]
+      if (!removedPlacement) return false
+      draftPlacements = removeDraftPlacement(draftPlacements, removedPlacement.tileId)
+      if (removedPlacement?.tileId === blankPickerTileId) blankPickerTileId = null
+      updateBoardCursor({ row, col, direction: cursor.direction })
       if (draftPlacements.length === 0) draftStartCursor = null
       selectedTileId = null
       clearHint()
@@ -1477,8 +1566,9 @@ document.addEventListener('keydown', (event) => {
   }
   if (
     handoffPending ||
+    blankPickerTileId !== null ||
     !/^[A-ZĄĆĘŁŃÓŚŹŻ]$/iu.test(event.key) ||
-    !boardCursor ||
+    !boardCursorState.cursor ||
     isBotTurn() ||
     botThinking ||
     gameState.status !== 'playing'
@@ -1494,13 +1584,14 @@ document.addEventListener('keydown', (event) => {
     rackTile.letter.toLocaleUpperCase('pl-PL') === letter &&
     !draftedTileIds.has(rackTile.id),
   )
-  const targetCell = findNextOpenCell(boardCursor, true)
+  const targetCell = findNextOpenCell(boardCursorState.cursor, true)
   if (!tile || !targetCell) return
 
   placeDraftTile(tile.id, targetCell.row, targetCell.col)
-  boardCursor = findNextOpenCell(targetCell) ?? targetCell
+  const nextCursor = findNextOpenCell(targetCell) ?? targetCell
+  updateBoardCursor(nextCursor)
   event.preventDefault()
-  render({ row: boardCursor.row, col: boardCursor.col })
+  render({ row: nextCursor.row, col: nextCursor.col })
 })
 
 appRoot.addEventListener('change', (event) => {
@@ -1541,6 +1632,21 @@ appRoot.addEventListener('click', (event) => {
   }
   if (!(event.target instanceof Element)) return
   if (event.target.matches('[data-approval-dialog]')) return
+  if (event.target.matches('[data-blank-picker]')) {
+    const dialog = event.target
+    if (dialog instanceof HTMLDialogElement) {
+      const bounds = dialog.getBoundingClientRect()
+      if (
+        event.clientX < bounds.left ||
+        event.clientX > bounds.right ||
+        event.clientY < bounds.top ||
+        event.clientY > bounds.bottom
+      ) {
+        cancelBlankSelection()
+      }
+    }
+    return
+  }
   if (event.target.matches('[data-new-game-dialog]')) {
     const dialog = event.target
     if (dialog instanceof HTMLDialogElement) {
@@ -1563,6 +1669,23 @@ appRoot.addEventListener('click', (event) => {
   }
   const button = event.target.closest('button')
   if (!button || !appRoot.contains(button)) return
+
+  if (button.dataset.blankLetter) {
+    const tileId = blankPickerTileId
+    if (!tileId) return
+    draftPlacements = draftPlacements.map((placement) =>
+      placement.tileId === tileId
+        ? { ...placement, assignedLetter: button.dataset.blankLetter ?? null }
+        : placement,
+    )
+    blankPickerTileId = null
+    render()
+    return
+  }
+  if (button.dataset.blankCancel !== undefined) {
+    cancelBlankSelection()
+    return
+  }
 
   const action = button.dataset.action
   if (action === 'open-new-game' || action === 'new-game') {
@@ -1666,7 +1789,8 @@ appRoot.addEventListener('click', (event) => {
     draftPlacements = []
     draftStartCursor = null
     selectedTileId = null
-    boardCursor = null
+    boardCursorState = resetBoardCursorState()
+    blankPickerTileId = null
     botStatus = ''
     validationStatus = ''
     persistGameState()
@@ -1737,10 +1861,11 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'undo') {
-    boardCursor = draftStartCursor ? { ...draftStartCursor } : boardCursor
+    updateBoardCursor(draftStartCursor ? { ...draftStartCursor } : boardCursorState.cursor)
     draftPlacements = []
     draftStartCursor = null
     selectedTileId = null
+    blankPickerTileId = null
     clearHint()
     validationStatus = ''
     render()
@@ -1760,7 +1885,8 @@ appRoot.addEventListener('click', (event) => {
     draftPlacements = []
     draftStartCursor = null
     selectedTileId = null
-    boardCursor = null
+    boardCursorState = resetBoardCursorState()
+    blankPickerTileId = null
     botStatus = ''
     persistGameState()
     render()
@@ -1773,13 +1899,14 @@ appRoot.addEventListener('click', (event) => {
     const rack = getCurrentPlayer().rack
     const tile = rack[rackIndex]
     let autoPanTarget: Pick<BoardCursor, 'row' | 'col'> | undefined
-    if (selectedTileId === null && boardCursor) {
+    if (selectedTileId === null && boardCursorState.cursor) {
       if (tile && !draftPlacements.some(({ tileId }) => tileId === tile.id)) {
-        const target = findNextOpenCell(boardCursor, true)
+        const target = findNextOpenCell(boardCursorState.cursor, true)
         if (target) {
           placeDraftTile(tile.id, target.row, target.col)
-          boardCursor = findNextOpenCell(target) ?? target
-          autoPanTarget = boardCursor ?? target
+          const nextCursor = findNextOpenCell(target) ?? target
+          updateBoardCursor(nextCursor)
+          autoPanTarget = nextCursor
         }
       }
     } else if (selectedTileId === null) {
@@ -1807,9 +1934,23 @@ appRoot.addEventListener('click', (event) => {
       (placement) => placement.row === row && placement.col === col,
     )
     if (existingDraft >= 0) {
-      const direction = boardCursor?.direction ?? draftStartCursor?.direction ?? 'right'
-      boardCursor = { row, col, direction }
-      draftPlacements = draftPlacements.filter((_, index) => index !== existingDraft)
+      const draft = draftPlacements[existingDraft]
+      const tile = draft
+        ? getCurrentPlayer().rack.find((candidate) => candidate?.id === draft.tileId)
+        : null
+      if (draft && tile?.isBlank) {
+        blankPickerTileId = draft.tileId
+        render()
+        return
+      }
+      const direction = boardCursorState.cursor?.direction ??
+        draftStartCursor?.direction ??
+        boardCursorState.preferredDirection
+      updateBoardCursor({ row, col, direction })
+      const removedDraft = draftPlacements[existingDraft]
+      if (removedDraft) {
+        draftPlacements = removeDraftPlacement(draftPlacements, removedDraft.tileId)
+      }
       if (draftPlacements.length === 0) draftStartCursor = null
       selectedTileId = null
       clearHint()
@@ -1827,19 +1968,11 @@ appRoot.addEventListener('click', (event) => {
     }
     if (gameState.board[row][col].tile === null && selectedTileId === null) {
       clearHint()
-      if (boardCursor?.row === row && boardCursor.col === col) {
-        if (boardCursor.direction === 'right') {
-          boardCursor = { row, col, direction: 'down' }
-        } else {
-          boardCursor = null
-        }
-      } else {
-        boardCursor = { row, col, direction: 'right' }
-      }
+      boardCursorState = selectBoardCell(boardCursorState, row, col)
       if (boardScale === 1) {
         zoomToCell(row, col)
       } else {
-        render(boardCursor ?? undefined)
+        render(boardCursorState.cursor ?? undefined)
       }
       return
     }
@@ -1851,6 +1984,9 @@ appRoot.addEventListener('cancel', (event) => {
   const target = event.target
   if (target instanceof HTMLDialogElement && target.matches('[data-approval-dialog]')) {
     event.preventDefault()
+  } else if (target instanceof HTMLDialogElement && target.matches('[data-blank-picker]')) {
+    event.preventDefault()
+    cancelBlankSelection()
   }
 })
 

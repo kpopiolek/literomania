@@ -1,5 +1,10 @@
 import { BOT_DIFFICULTIES, type BotDifficulty } from './engine/bot.ts'
-import { BOARD_SIZE, getRackTileLimit, RACK_SIZE } from './engine/config.ts'
+import {
+  BOARD_SIZE,
+  getRackTileLimit,
+  POLISH_ALPHABET,
+  RACK_SIZE,
+} from './engine/config.ts'
 import type {
   Coordinate,
   GameState,
@@ -65,7 +70,10 @@ function isTile(value: unknown): value is Tile {
     typeof value.letter === 'string' &&
     value.letter.length > 0 &&
     isNonNegativeInteger(value.points) &&
-    typeof value.isBlank === 'boolean'
+    typeof value.isBlank === 'boolean' &&
+    (!value.isBlank ||
+      (value.points === 0 &&
+        (value.letter === ' ' || POLISH_ALPHABET.some((letter) => letter === value.letter))))
 }
 
 function isScoredWord(value: unknown): value is ScoredWord {

@@ -9,6 +9,10 @@ function makeTile(id: string, letter: string, points = 1): Tile {
   return { id, letter, points, isBlank: false }
 }
 
+function makeBlank(id: string, letter = ' '): Tile {
+  return { id, letter, points: 0, isBlank: true }
+}
+
 function makeState(tiles: Tile[]): GameState {
   const state = createInitialGameState(['Ala', 'Ola'], () => 0)
   const rack = createEmptyRack()
@@ -169,6 +173,66 @@ describe('move analysis', () => {
       { row: 7, col: 7, rackIndex: 2 },
       { row: 7, col: 8, rackIndex: 3 },
     ], { dictionary })).toMatchObject({ ok: true })
+  })
+
+  it('requires a blank letter, validates the assigned word, and scores the blank as zero', () => {
+    const state = makeState([makeTile('a', 'A'), makeBlank('blank')])
+
+    expect(analyzeMove(state, [
+      { row: 7, col: 6, rackIndex: 0 },
+      { row: 7, col: 7, rackIndex: 1 },
+    ])).toMatchObject({ ok: false, code: 'BLANK_NOT_ASSIGNED' })
+
+    state.players[0].rack[1] = makeBlank('blank', 'B')
+    const result = analyzeMove(state, [
+      { row: 7, col: 6, rackIndex: 0 },
+      { row: 7, col: 7, rackIndex: 1 },
+    ], { dictionary: new Set(['AB']) })
+
+    expect(result).toMatchObject({
+      ok: true,
+      proposal: { words: [{ word: 'AB', score: 2 }], totalScore: 2 },
+    })
+    if (!result.ok) return
+    expect(result.proposal.placements.find(({ tile }) => tile.isBlank)?.tile).toEqual(
+      makeBlank('blank', 'B'),
+    )
+    expect(analyzeMove(state, [
+      { row: 7, col: 6, rackIndex: 0 },
+      { row: 7, col: 7, rackIndex: 1 },
+    ], { dictionary: new Set(['AC']) })).toMatchObject({
+      ok: false,
+      code: 'UNKNOWN_WORD',
+      invalidWords: ['AB'],
+    })
+  })
+
+  it.each([
+    { row: 3, col: 7, bonus: '2L' },
+    { row: 1, col: 5, bonus: '3L' },
+  ] as const)('keeps a blank at $bonus worth zero points', ({ row, col }) => {
+    const state = makeState([makeBlank('blank', 'B')])
+    placeExistingTile(state, row, col + 1, makeTile('existing', 'A'))
+    const result = analyzeMove(state, [{ row, col, rackIndex: 0 }])
+
+    expect(result).toMatchObject({
+      ok: true,
+      proposal: { words: [{ word: 'BA', score: 1 }], totalScore: 1 },
+    })
+  })
+
+  it.each([
+    { row: 7, col: 7, score: 2, word: 'AB' },
+    { row: 0, col: 0, score: 3, word: 'BA' },
+  ])('applies the word premium around a zero-point blank', ({ row, col, score, word }) => {
+    const state = makeState([makeBlank('blank', 'B')])
+    placeExistingTile(state, row, col === 0 ? 1 : col - 1, makeTile('existing', 'A'))
+    const result = analyzeMove(state, [{ row, col, rackIndex: 0 }])
+
+    expect(result).toMatchObject({
+      ok: true,
+      proposal: { words: [{ word, score }], totalScore: score },
+    })
   })
 
   it('rejects words missing from the provided dictionary', () => {
@@ -470,6 +534,22 @@ describe('move analysis', () => {
 
     expect(state.players.map((player) => player.score)).toEqual([10, 10, 10, 10])
     expect(state.winnerIds).toEqual(state.players.map((player) => player.id))
+  })
+
+  it('does not count a blank against rack points at game end', () => {
+    const state = createInitialGameState(['Ala', 'Ola'])
+    const firstRack = createEmptyRack()
+    const secondRack = createEmptyRack()
+    firstRack[0] = { ...makeBlank('blank'), points: 9 }
+    secondRack[0] = makeTile('rack-tile', 'A', 3)
+    state.players[0].rack = firstRack
+    state.players[1].rack = secondRack
+    state.consecutivePasses = 3
+
+    const nextState = passTurn(state)
+
+    expect(nextState.status).toBe('finished')
+    expect(nextState.players.map((player) => player.score)).toEqual([0, -3])
   })
 
   it('counts tile exchanges as scoreless turns toward the end condition', () => {
