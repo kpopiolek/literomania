@@ -29,13 +29,52 @@ describe('engine configuration', () => {
 
   it('places premium squares symmetrically', () => {
     const board = createEmptyBoard()
+    const premiumGlyph: Record<string, string> = {
+      '2L': 'L',
+      '3L': 'T',
+      '2W': '2',
+      '3W': '3',
+    }
+    const actualRows = board.map((row) =>
+      row.map(({ bonus }) => bonus ? premiumGlyph[bonus] : '.').join(''),
+    )
+    const expectedRows = [
+      '3..L...3...L..3',
+      '.2...T...T...2.',
+      '..2...L.L...2..',
+      'L..2...L...2..L',
+      '....2.....2....',
+      '.T...T...T...T.',
+      '..L...L.L...L..',
+      '3..L...2...L..3',
+      '..L...L.L...L..',
+      '.T...T...T...T.',
+      '....2.....2....',
+      'L..2...L...2..L',
+      '..2...L.L...2..',
+      '.2...T...T...2.',
+      '3..L...3...L..3',
+    ]
 
+    expect(actualRows).toEqual(expectedRows)
     for (let row = 0; row < BOARD_SIZE; row += 1) {
       for (let col = 0; col < BOARD_SIZE; col += 1) {
         expect(board[row][col].bonus).toBe(board[14 - row][14 - col].bonus)
+        expect(board[row][col].bonus).toBe(board[row][14 - col].bonus)
+        expect(board[row][col].bonus).toBe(board[14 - row][col].bonus)
       }
     }
 
+    const bonuses = board.flat().map(({ bonus }) => bonus).filter(Boolean)
+    expect(Object.keys(BOARD_CONFIG.premiums)).toHaveLength(61)
+    expect(bonuses.filter((bonus) => bonus === '3W')).toHaveLength(8)
+    expect(bonuses.filter((bonus) => bonus === '2W')).toHaveLength(17)
+    expect(bonuses.filter((bonus) => bonus === '3L')).toHaveLength(12)
+    expect(bonuses.filter((bonus) => bonus === '2L')).toHaveLength(24)
+    expect(board[7][7].bonus).toBe('2W')
+    for (const [row, col] of [[3, 7], [7, 3], [11, 7], [7, 11]]) {
+      expect(board[row][col].bonus).toBe('2L')
+    }
     expect(BOARD_CONFIG.start).toEqual({ row: 7, col: 7 })
   })
 

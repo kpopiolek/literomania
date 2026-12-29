@@ -266,6 +266,37 @@ describe('move analysis', () => {
     expect(result.proposal.totalScore).toBe(6)
   })
 
+  it.each([
+    { row: 3, col: 7, neighbor: { row: 3, col: 8 } },
+    { row: 7, col: 3, neighbor: { row: 8, col: 3 } },
+    { row: 11, col: 7, neighbor: { row: 11, col: 8 } },
+    { row: 7, col: 11, neighbor: { row: 8, col: 11 } },
+  ])('applies only the 2L premium at ($row, $col)', ({ row, col, neighbor }) => {
+    const state = makeState([makeTile('new', 'E', 5)])
+    placeExistingTile(state, neighbor.row, neighbor.col, makeTile('old', 'A'))
+
+    const result = analyzeMove(state, [{ row, col, rackIndex: 0 }])
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.proposal.words).toHaveLength(1)
+    expect(result.proposal.words[0].score).toBe(11)
+    expect(result.proposal.totalScore).toBe(11)
+  })
+
+  it('applies a newly covered word premium to every word formed at a crossing', () => {
+    const state = makeState([makeTile('new', 'E', 5)])
+    placeExistingTile(state, 0, 1, makeTile('vertical', 'A'))
+    placeExistingTile(state, 1, 0, makeTile('horizontal', 'B'))
+
+    const result = analyzeMove(state, [{ row: 1, col: 1, rackIndex: 0 }])
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.proposal.words.map(({ score }) => score)).toEqual([12, 12])
+    expect(result.proposal.totalScore).toBe(24)
+  })
+
   it('multiplies word premiums applied to the same word', () => {
     const tiles = Array.from({ length: 8 }, (_, index) =>
       makeTile(`tile-${index}`, 'A'),

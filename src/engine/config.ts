@@ -45,12 +45,29 @@ const doubleLetterPositions: ReadonlyArray<readonly [number, number]> = [
 
 export type PremiumPosition = Readonly<Record<string, Bonus>>
 
-export const BOARD_PREMIUMS: PremiumPosition = Object.fromEntries([
-  ...tripleWordPositions.map(([row, col]) => [`${row}:${col}`, '3W' as const]),
-  ...doubleWordPositions.map(([row, col]) => [`${row}:${col}`, '2W' as const]),
-  ...tripleLetterPositions.map(([row, col]) => [`${row}:${col}`, '3L' as const]),
-  ...doubleLetterPositions.map(([row, col]) => [`${row}:${col}`, '2L' as const]),
-])
+function createBoardPremiums(): PremiumPosition {
+  const premiums: Record<string, Bonus> = {}
+  const groups: Array<[ReadonlyArray<readonly [number, number]>, Bonus]> = [
+    [tripleWordPositions, '3W'],
+    [doubleWordPositions, '2W'],
+    [tripleLetterPositions, '3L'],
+    [doubleLetterPositions, '2L'],
+  ]
+
+  for (const [positions, bonus] of groups) {
+    for (const [row, col] of positions) {
+      const key = `${row}:${col}`
+      if (premiums[key] !== undefined) {
+        throw new Error(`Duplicate board premium at ${key}`)
+      }
+      premiums[key] = bonus
+    }
+  }
+
+  return premiums
+}
+
+export const BOARD_PREMIUMS = createBoardPremiums()
 
 export const BOARD_CONFIG = {
   size: BOARD_SIZE,

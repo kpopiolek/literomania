@@ -101,7 +101,6 @@ function scoreWord(
   cells: Coordinate[],
 ): ScoredWord {
   let letterTotal = 0
-  let wordMultiplier = 1
   let word = ''
 
   for (const cell of cells) {
@@ -113,7 +112,12 @@ function scoreWord(
     if (bonus === '2L') letterTotal += tile.points * 2
     else if (bonus === '3L') letterTotal += tile.points * 3
     else letterTotal += tile.points
+  }
 
+  let wordMultiplier = 1
+  for (const cell of cells) {
+    if (!placements.has(coordinateKey(cell))) continue
+    const bonus = board[cell.row][cell.col].bonus
     if (bonus === '2W') wordMultiplier *= 2
     else if (bonus === '3W') wordMultiplier *= 3
   }
