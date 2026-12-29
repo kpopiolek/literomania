@@ -5,7 +5,7 @@ import {
   type WordDictionary,
 } from './engine/dictionary.ts'
 import { BOT_DIFFICULTIES, findBotMove, type BotDifficulty } from './engine/bot.ts'
-import { analyzeMove, commitMove, passTurn } from './engine/move.ts'
+import { analyzeMove, commitMove, exchangeTiles, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
 import { createInitialGameState } from './engine/setup.ts'
 import {
@@ -120,6 +120,8 @@ let lastMove: LastMove | null = restoredSave?.lastMove ?? null
 let draftPlacements: DraftPlacement[] = []
 let draftStartCursor: BoardCursor | null = null
 let selectedTileId: string | null = null
+let exchangeMode = false
+let exchangeIndexes: number[] = []
 let boardCursor: BoardCursor | null = null
 let botThinking = false
 let botStatus = ''
@@ -215,6 +217,8 @@ function resetGame(mode: GameMode = gameMode): void {
   draftPlacements = []
   draftStartCursor = null
   selectedTileId = null
+  exchangeMode = false
+  exchangeIndexes = []
   boardCursor = null
   boardScale = 1
   persistGameState()
@@ -309,6 +313,10 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
 function renderRack(): string {
   const player = getCurrentPlayer()
   const draftedTileIds = new Set(draftPlacements.map(({ tileId }) => tileId))
+  const exchangeLimit = Math.min(
+    gameState.bag.length,
+    player.rack.filter((tile) => tile !== null).length,
+  )
 
   return Array.from({ length: 16 }, (_, index) => {
     if (index >= player.rack.length) {
@@ -316,14 +324,21 @@ function renderRack(): string {
     }
     const tile = player.rack[index] ?? null
     const visibleTile = tile && !draftedTileIds.has(tile.id) ? tile : null
-    const selected = visibleTile?.id === selectedTileId
+    const selected = exchangeMode
+      ? exchangeIndexes.includes(index)
+      : visibleTile?.id === selectedTileId
     const disabled = gameState.status === 'finished' || isBotTurn() || botThinking ||
-      (!visibleTile && !selectedTileId && draftPlacements.length === 0)
+      (exchangeMode
+        ? !visibleTile || (!selected && exchangeIndexes.length >= exchangeLimit)
+        : !visibleTile && !selectedTileId && draftPlacements.length === 0)
+    const selectedLabel = exchangeMode
+      ? selected ? ', zaznaczona do wymiany' : ''
+      : selected ? ', zaznaczony' : ''
     const tileContent = visibleTile
       ? `<span class="tile-letter">${escapeHtml(visibleTile.letter)}</span><span class="tile-points">${visibleTile.points}</span>`
       : ''
 
-    return `<button type="button" class="rack-slot ${visibleTile ? `tile ${getPointClass(visibleTile.points, visibleTile.letter)}` : 'rack-slot-empty'}${selected ? ' rack-slot-selected' : ''}" data-rack-index="${index}" aria-label="Slot ${index + 1}${visibleTile ? `, ${visibleTile.letter}, ${visibleTile.points} pkt` : ', pusty'}${selected ? ', zaznaczony' : ''}" ${disabled ? 'disabled' : ''}>${tileContent}</button>`
+    return `<button type="button" class="rack-slot ${visibleTile ? `tile ${getPointClass(visibleTile.points, visibleTile.letter)}` : 'rack-slot-empty'}${selected ? ' rack-slot-selected' : ''}" data-rack-index="${index}" aria-label="Slot ${index + 1}${visibleTile ? `, ${visibleTile.letter}, ${visibleTile.points} pkt` : ', pusty'}${selectedLabel}" ${disabled ? 'disabled' : ''}>${tileContent}</button>`
   }).join('')
 }
 
@@ -387,6 +402,10 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   const canPlay = geometryAnalysis?.ok === true
   const isPlaying = gameState.status === 'playing'
   const canAct = isPlaying && !isBotTurn() && !botThinking
+  const exchangeLimit = Math.min(
+    gameState.bag.length,
+    player.rack.filter((tile) => tile !== null).length,
+  )
   const darkTheme = isDarkTheme()
 
   applyTheme()
@@ -446,15 +465,26 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
         <div class="rack-grid" aria-label="Stojak gracza ${escapeHtml(player.name)}">${renderRack()}</div>
       </section>
       <footer class="action-grid">
-        <div class="action-row action-row-primary">
-          <button type="button" class="button" data-action="undo" ${canAct && (draftPlacements.length > 0 || hintProposal !== null) ? '' : 'disabled'}>Cofnij</button>
-          <button type="button" class="button button-primary" data-action="play" ${canPlay && canAct ? '' : 'disabled'}>Zagraj</button>
-        </div>
-        <div class="action-row action-row-secondary">
-          <button type="button" class="button button-pass" data-action="pass" ${canAct ? '' : 'disabled'}>Pomiń turę</button>
-          <button type="button" class="button" data-action="hint" ${canAct && !hintBusy ? '' : 'disabled'}>${hintProposal ? 'Zatwierdź' : 'Podpowiedź'}</button>
-          <button type="button" class="button" data-action="shuffle" ${canAct ? '' : 'disabled'}>Mieszaj</button>
-        </div>
+        ${exchangeMode ? `
+          <div class="exchange-panel">
+            <p>Możesz wymienić maksymalnie ${exchangeLimit} płytek. Zaznaczono: ${exchangeIndexes.length}.</p>
+            <div class="action-row exchange-actions">
+              <button type="button" class="button button-primary" data-action="exchange-confirm" ${exchangeIndexes.length > 0 ? '' : 'disabled'}>Potwierdź wymianę</button>
+              <button type="button" class="button" data-action="exchange-cancel">Anuluj</button>
+            </div>
+          </div>
+        ` : `
+          <div class="action-row action-row-primary">
+            <button type="button" class="button" data-action="undo" ${canAct && (draftPlacements.length > 0 || hintProposal !== null) ? '' : 'disabled'}>Cofnij</button>
+            <button type="button" class="button button-primary" data-action="play" ${canPlay && canAct ? '' : 'disabled'}>Zagraj</button>
+          </div>
+          <div class="action-row action-row-secondary">
+            <button type="button" class="button button-pass" data-action="pass" ${canAct ? '' : 'disabled'}>Pomiń turę</button>
+            <button type="button" class="button" data-action="hint" ${canAct && !hintBusy ? '' : 'disabled'}>${hintProposal ? 'Zatwierdź' : 'Podpowiedź'}</button>
+            <button type="button" class="button" data-action="shuffle" ${canAct ? '' : 'disabled'}>Mieszaj</button>
+            <button type="button" class="button" data-action="exchange" ${canAct && gameState.bag.length > 0 && draftPlacements.length === 0 ? '' : 'disabled'}>Wymień</button>
+          </div>
+        `}
       </footer>
     </main>
     ${renderMoveApproval()}
@@ -468,7 +498,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           <section class="instructions-section">
             <h3>Zasady gry</h3>
             <p><strong>Cel gry</strong> – układanie na planszy 15×15 powiązanych ze sobą polskich słów z płytek na stojaku i zdobycie większej liczby punktów niż przeciwnik (bot lub drugi gracz).</p>
-            <p><strong>Stojak</strong> – w odróżnieniu od klasycznego Scrabble każdy gracz ma na stojaku do 14 płytek zamiast 7, co ułatwia układanie dłuższych słów i rekompensuje brak wymiany liter.</p>
+            <p><strong>Stojak</strong> – każdy gracz ma na stojaku do 14 płytek, co ułatwia układanie dłuższych słów.</p>
             <p><strong>Pierwszy ruch</strong> – pierwsze słowo musi składać się z co najmniej dwóch liter, leżeć poziomo lub pionowo i przechodzić przez środkowe pole planszy.</p>
           </section>
 
@@ -495,7 +525,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
 
           <section class="instructions-section">
             <h3>Słownik i pasowanie</h3>
-            <p>Gra sprawdza słowa po kliknięciu <strong>Zagraj</strong>. Słowa spoza słownika wymagają ręcznego potwierdzenia, a w trybie dla dwóch graczy także akceptacji przeciwnika. Jeżeli ruch zostanie odrzucony, możesz go poprawić lub cofnąć bez utraty kolejki. W tej wersji gry nie ma wymiany liter z woreczka – jeżeli nie możesz lub nie chcesz ułożyć słowa, kliknij <strong>Pomiń turę</strong>.</p>
+            <p>Gra sprawdza słowa po kliknięciu <strong>Zagraj</strong>. Słowa spoza słownika wymagają ręcznego potwierdzenia, a w trybie dla dwóch graczy także akceptacji przeciwnika. Jeżeli ruch zostanie odrzucony, możesz go poprawić lub cofnąć bez utraty kolejki. Możesz też kliknąć <strong>Wymień</strong>, zaznaczyć do wymiany maksymalnie tyle płytek, ile wynosi mniejsza z liczby płytek w woreczku i na stojaku, a następnie potwierdzić. Wymiana kończy turę; nie można jej wykonać, gdy woreczek jest pusty lub płytki są już wyłożone na planszy.</p>
           </section>
 
           <section class="instructions-section">
@@ -509,6 +539,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
               <li><strong>Układanie liter</strong> – kliknij pole na planszy, żeby ustawić kursor (ponowne kliknięcie zmienia kierunek: poziomo/pionowo), a potem wybieraj litery ze stojaka lub wpisuj je z klawiatury. Płytki możesz też przeciągać bezpośrednio na planszę.</li>
               <li><strong>Cofnij</strong> – zwraca płytki z bieżącej tury na stojak i przywraca kursor na pole startowe.</li>
               <li><strong>Mieszaj</strong> – miesza kolejność płytek na stojaku.</li>
+              <li><strong>Wymień</strong> – wybierz płytki do wymiany z woreczkiem i potwierdź; wymiana kończy turę.</li>
               <li><strong>Podpowiedź</strong> – pierwsze kliknięcie pokazuje proponowane słowo na planszy i zmienia przycisk w <strong>Zatwierdź</strong>. Drugie kliknięcie od razu układa i zatwierdza ten ruch.</li>
             </ul>
           </section>
@@ -1039,7 +1070,13 @@ function clearPointerInteraction(): void {
 }
 
 appRoot.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0 || gameState.status === 'finished' || isBotTurn() || botThinking) return
+  if (
+    event.button !== 0 ||
+    gameState.status === 'finished' ||
+    isBotTurn() ||
+    botThinking ||
+    exchangeMode
+  ) return
   const target = event.target instanceof Element ? event.target : null
   if (!target) return
   const viewport = target.closest<HTMLElement>('[data-board-viewport]')
@@ -1206,6 +1243,7 @@ document.addEventListener('keydown', (event) => {
     return
   }
   if (event.defaultPrevented) return
+  if (exchangeMode) return
   if (event.key === 'Backspace') {
     if (undoAutoPlacement()) event.preventDefault()
     return
@@ -1284,6 +1322,29 @@ appRoot.addEventListener('click', (event) => {
     rejectPendingMove()
     return
   }
+  if (action === 'exchange-cancel') {
+    exchangeMode = false
+    exchangeIndexes = []
+    render()
+    return
+  }
+  if (action === 'exchange-confirm') {
+    if (!exchangeMode || exchangeIndexes.length === 0) return
+    gameState = exchangeTiles(gameState, exchangeIndexes)
+    exchangeMode = false
+    exchangeIndexes = []
+    clearHint()
+    draftPlacements = []
+    draftStartCursor = null
+    selectedTileId = null
+    boardCursor = null
+    botStatus = ''
+    validationStatus = ''
+    persistGameState()
+    render()
+    runBotTurn()
+    return
+  }
   if (action === 'help') {
     appRoot.querySelector<HTMLDialogElement>('[data-instructions-dialog]')?.showModal()
     return
@@ -1322,6 +1383,31 @@ appRoot.addEventListener('click', (event) => {
   }
   if (isBotTurn() || botThinking) return
   if (gameState.status === 'finished') return
+  if (exchangeMode) {
+    if (button.dataset.rackIndex !== undefined) {
+      const rackIndex = Number(button.dataset.rackIndex)
+      const exchangeLimit = Math.min(
+        gameState.bag.length,
+        getCurrentPlayer().rack.filter((tile) => tile !== null).length,
+      )
+      if (exchangeIndexes.includes(rackIndex)) {
+        exchangeIndexes = exchangeIndexes.filter((index) => index !== rackIndex)
+      } else if (exchangeIndexes.length < exchangeLimit) {
+        exchangeIndexes = [...exchangeIndexes, rackIndex]
+      }
+      render()
+    }
+    return
+  }
+  if (action === 'exchange') {
+    if (gameState.bag.length === 0 || draftPlacements.length > 0) return
+    exchangeMode = true
+    exchangeIndexes = []
+    selectedTileId = null
+    clearHint()
+    render()
+    return
+  }
 
   if (action === 'play') {
     const analysis = getDraftAnalysis(false)
