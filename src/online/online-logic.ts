@@ -1,0 +1,99 @@
+import type { GameState } from '../engine/types.ts'
+import { createInitialGameState } from '../engine/setup.ts'
+import type { RoomPlayerRecord } from './types.ts'
+
+export function normalizeRoomCode(code: string): string {
+  return code.replace(/[\s-]/g, '')
+}
+
+export function isValidRoomCode(code: string): boolean {
+  return /^\d{6}$/.test(normalizeRoomCode(code))
+}
+
+export function formatRoomCode(code: string): string {
+  const normalized = normalizeRoomCode(code)
+  return normalized.length === 6 ? `${normalized.slice(0, 3)} ${normalized.slice(3)}` : normalized
+}
+
+const rpcErrorMessages: Record<string, string> = {
+  INVALID_CODE: 'Kod pokoju musi składać się z 6 cyfr.',
+  ROOM_NOT_FOUND: 'Nie znaleziono pokoju o podanym kodzie.',
+  ROOM_FULL: 'W pokoju nie ma już wolnych miejsc.',
+  GAME_ALREADY_STARTED: 'Gra w tym pokoju już się rozpoczęła.',
+  INVALID_NAME: 'Podaj nick zawierający od 1 do 20 znaków.',
+  MIN_TWO_PLAYERS: 'Do rozpoczęcia gry potrzeba co najmniej 2 graczy.',
+  TOO_MANY_PLAYERS_JOINED: 'Nie można zmniejszyć limitu poniżej liczby graczy w pokoju.',
+  ONLY_HOST: 'Tylko host może zmieniać ustawienia pokoju.',
+}
+
+export function mapRoomRpcError(error: unknown): string {
+  const record = typeof error === 'object' && error !== null
+    ? error as { message?: unknown; details?: unknown; hint?: unknown; code?: unknown }
+    : null
+  const text = typeof error === 'string'
+    ? error
+    : [
+        error instanceof Error ? error.message : record?.message,
+        record?.details,
+        record?.hint,
+        record?.code,
+      ]
+      .filter((part): part is string => typeof part === 'string')
+      .join(' ')
+  const code = text.match(/\b(?:INVALID_CODE|ROOM_NOT_FOUND|ROOM_FULL|GAME_ALREADY_STARTED|INVALID_NAME|MIN_TWO_PLAYERS|TOO_MANY_PLAYERS_JOINED|ONLY_HOST)\b/)?.[0]
+  return code ? rpcErrorMessages[code] ?? 'Nie udało się wykonać operacji na pokoju.' : text || 'Wystąpił nieznany błąd pokoju.'
+}
+
+export function isMyTurn(state: GameState, mySeatIndex: number): boolean {
+  return state.status === 'playing' && state.currentPlayerIndex === mySeatIndex
+}
+
+export function isRoomCommitConflict(result: { ok: boolean; current_version: number }): boolean {
+  return !result.ok
+}
+
+export function createOnlineInitialGameState(players: RoomPlayerRecord[]): GameState {
+  if (players.length < 2 || players.length > 4) {
+    throw new RangeError('Gra wymaga od 2 do 4 graczy.')
+  }
+  const state = createInitialGameState(players.map((player) => player.name))
+  state.players = state.players.map((player, index) => {
+    const roomPlayer = players[index]
+    if (!roomPlayer) throw new Error('Nie znaleziono gracza dla miejsca w pokoju.')
+    return { ...player, id: roomPlayer.user_id, name: roomPlayer.name }
+  })
+
+  const candidates: Array<{ replace: (tile: GameState['bag'][number]) => void }> = []
+  state.bag.forEach((tile, index) => {
+    if (!tile.isBlank) candidates.push({ replace: (blank) => { state.bag[index] = blank } })
+  })
+  state.players.forEach((player, playerIndex) => {
+    player.rack.forEach((tile, rackIndex) => {
+      if (tile && !tile.isBlank) {
+        candidates.push({
+          replace: (blank) => {
+            const rack = [...state.players[playerIndex]!.rack]
+            rack[rackIndex] = blank
+            state.players[playerIndex] = { ...state.players[playerIndex]!, rack: rack as typeof player.rack }
+          },
+        })
+      }
+    })
+  })
+
+  for (let index = candidates.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(Math.random() * (index + 1))
+    ;[candidates[index], candidates[swapIndex]] = [candidates[swapIndex]!, candidates[index]!]
+  }
+  for (let index = 0; index < 2; index += 1) {
+    const candidate = candidates[index]
+    if (!candidate) throw new Error('Nie znaleziono płytek do przygotowania blanków.')
+    candidate.replace({
+      id: `online-blank-${index + 1}`,
+      letter: '',
+      points: 0,
+      isBlank: true,
+    })
+  }
+  return state
+}

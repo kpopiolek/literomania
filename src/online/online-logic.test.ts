@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest'
+import { createInitialGameState } from '../engine/setup.ts'
+import {
+  createOnlineInitialGameState,
+  formatRoomCode,
+  isMyTurn,
+  isRoomCommitConflict,
+  isValidRoomCode,
+  mapRoomRpcError,
+  normalizeRoomCode,
+} from './online-logic.ts'
+
+describe('room code helpers', () => {
+  it('normalizes and formats codes while validating exactly six digits', () => {
+    expect(normalizeRoomCode('123- 456')).toBe('123456')
+    expect(formatRoomCode('123456')).toBe('123 456')
+    expect(isValidRoomCode('123-456')).toBe(true)
+    expect(isValidRoomCode('12345A')).toBe(false)
+    expect(isValidRoomCode('12345')).toBe(false)
+  })
+})
+
+describe('room RPC errors', () => {
+  it('maps known database codes to Polish messages and preserves unknown errors', () => {
+    const codes = [
+      'INVALID_CODE',
+      'ROOM_NOT_FOUND',
+      'ROOM_FULL',
+      'GAME_ALREADY_STARTED',
+      'INVALID_NAME',
+      'MIN_TWO_PLAYERS',
+      'TOO_MANY_PLAYERS_JOINED',
+      'ONLY_HOST',
+    ]
+    for (const code of codes) {
+      expect(mapRoomRpcError({ message: `P0001: ${code}` })).not.toContain(code)
+    }
+    expect(mapRoomRpcError(new Error('P0001: ROOM_FULL'))).toContain('wolnych miejsc')
+    expect(mapRoomRpcError({ message: 'ROOM_NOT_FOUND' })).toContain('Nie znaleziono pokoju')
+    expect(mapRoomRpcError(new Error('network unavailable'))).toBe('network unavailable')
+  })
+})
+
+describe('online turn and optimistic locking helpers', () => {
+  it('detects only the active playing seat and identifies stale commits', () => {
+    const state = createInitialGameState(['Ala', 'Ola'])
+    expect(isMyTurn(state, 0)).toBe(true)
+    expect(isMyTurn(state, 1)).toBe(false)
+    expect(isRoomCommitConflict({ ok: false, current_version: 4 })).toBe(true)
+    expect(isRoomCommitConflict({ ok: true, current_version: 4 })).toBe(false)
+  })
+})
+
+describe('online initial game state', () => {
+  it('uses the room seats, the rack size for the player count, and exactly two blanks', () => {
+    const players = Array.from({ length: 3 }, (_, seat_index) => ({
+      id: `row-${seat_index}`,
+      room_id: 'room',
+      user_id: `user-${seat_index}`,
+      name: `Gracz ${seat_index + 1}`,
+      seat_index,
+      joined_at: '',
+    }))
+    const state = createOnlineInitialGameState(players)
+    const allTiles = [...state.bag, ...state.players.flatMap((player) => player.rack)]
+
+    expect(state.players.map((player) => player.id)).toEqual(players.map((player) => player.user_id))
+    expect(state.players.map((player) => player.rack.filter(Boolean).length)).toEqual([7, 7, 7])
+    expect(allTiles.filter((tile) => tile?.isBlank)).toHaveLength(2)
+    expect(allTiles.filter((tile) => tile?.isBlank).every((tile) => tile?.points === 0)).toBe(true)
+
+    const twoPlayerState = createOnlineInitialGameState(players.slice(0, 2))
+    expect(twoPlayerState.players.map((player) => player.rack.filter(Boolean).length)).toEqual([14, 14])
+  })
+})

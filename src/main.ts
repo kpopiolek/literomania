@@ -20,6 +20,25 @@ import {
 } from './board-cursor.ts'
 import { removeDraftPlacement, type DraftPlacement } from './draft-placement.ts'
 import {
+  createOnlineInitialGameState,
+  formatRoomCode,
+  isMyTurn,
+  isRoomCommitConflict,
+  isValidRoomCode,
+  mapRoomRpcError,
+} from './online/online-logic.ts'
+import {
+  commitRoomState,
+  createRoom,
+  fetchRoomSnapshot,
+  joinRoom,
+  leaveRoom,
+  subscribeToRoom,
+  updateRoomSettings,
+} from './online/room-service.ts'
+import { ensureAnonymousSession, isOnlineConfigured } from './online/supabase.ts'
+import type { RoomSnapshot } from './online/types.ts'
+import {
   findUnknownMoveWords,
   getHintRackIndexes,
   getMoveFeedbackMessage,
@@ -43,6 +62,20 @@ import type {
 
 type ThemePreference = 'light' | 'dark'
 type ApprovalStep = 'main' | 'cross' | 'opponent'
+type NewGameSelection = GameMode | 'private-room'
+
+interface StoredOnlineRoom {
+  roomId: string
+  code: string
+}
+
+interface ActiveOnlineRoom extends StoredOnlineRoom {
+  seatIndex: number
+  userId: string
+  version: number
+  snapshot: RoomSnapshot
+  unsubscribe: () => void
+}
 
 interface PendingMoveApproval {
   proposal: MoveProposal
@@ -85,6 +118,8 @@ const appRoot = app
 
 const GAME_SAVE_KEY = 'literomania_state_v1'
 const DICTIONARY_ID = 'standard'
+const ONLINE_ROOM_KEY = 'literomania_online_room_v1'
+const PLAYER_NAME_KEY = 'literomania_player_name_v1'
 
 function readGameSave(): GameSave | null {
   try {
@@ -110,12 +145,24 @@ function readThemePreference(): ThemePreference {
 const restoredSave = readGameSave()
 let gameMode: GameMode = restoredSave?.gameMode ?? 'solo'
 let botDifficulty: BotDifficulty = restoredSave?.botDifficulty ?? 'Regularny'
-let newGameMode: GameMode = gameMode
+let newGameMode: NewGameSelection = gameMode
 let newGameDifficulty: BotDifficulty = botDifficulty
 let newGamePlayerCount = restoredSave?.gameState.players.length ?? 2
+let privateRoomAction: 'create' | 'join' = 'create'
+let privatePlayerName = readStoredPlayerName()
+let privateRoomCode = ''
+let privateMaxPlayers = 4
+let privateHintsEnabled = false
+let privateRoomError = ''
+let privateRoomBusy = false
+let activeOnlineRoomInfo = readStoredOnlineRoom()
+let onlineRoom: ActiveOnlineRoom | null = null
+let onlineError = ''
+let onlineStatus = ''
+let onlineBusy = false
 let handoffPending = false
 let handoffMessage = ''
-let currentView: 'lobby' | 'game' = 'lobby'
+let currentView: 'lobby' | 'game' | 'room-lobby' = 'lobby'
 function createGameState(mode: GameMode, playerCount = 2): GameState {
   const names = mode === 'solo'
     ? ['Gracz', 'Bot']
@@ -156,6 +203,379 @@ let dictionaryStatus = 'Słownik ładuje się'
 
 let themePreference = readThemePreference()
 
+function readStoredPlayerName(): string {
+  try {
+    return localStorage.getItem(PLAYER_NAME_KEY) ?? ''
+  } catch (error) {
+    console.error('Nie udało się odczytać zapisanego nicku.', error)
+    return ''
+  }
+}
+
+function readStoredOnlineRoom(): StoredOnlineRoom | null {
+  try {
+    const stored = localStorage.getItem(ONLINE_ROOM_KEY)
+    if (!stored) return null
+    const parsed: unknown = JSON.parse(stored)
+    if (typeof parsed !== 'object' || parsed === null) return null
+    const record = parsed as Record<string, unknown>
+    return typeof record.roomId === 'string' && typeof record.code === 'string'
+      ? { roomId: record.roomId, code: record.code }
+      : null
+  } catch (error) {
+    console.error('Nie udało się odczytać zapisanego pokoju online.', error)
+    return null
+  }
+}
+
+function saveOnlineRoomInfo(room: StoredOnlineRoom | null): void {
+  activeOnlineRoomInfo = room
+  try {
+    if (room) localStorage.setItem(ONLINE_ROOM_KEY, JSON.stringify(room))
+    else localStorage.removeItem(ONLINE_ROOM_KEY)
+  } catch (error) {
+    console.error('Nie udało się zapisać informacji o pokoju online.', error)
+  }
+}
+
+function savePlayerName(name: string): void {
+  privatePlayerName = name
+  try {
+    localStorage.setItem(PLAYER_NAME_KEY, name)
+  } catch (error) {
+    console.error('Nie udało się zapisać nicku gracza.', error)
+  }
+}
+
+async function copyCurrentRoomCode(): Promise<void> {
+  if (!onlineRoom) return
+  try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error('Schowek nie jest dostępny w tej przeglądarce.')
+    }
+    await navigator.clipboard.writeText(onlineRoom.code)
+    onlineError = ''
+    onlineStatus = 'Kod pokoju skopiowano.'
+  } catch (error) {
+    onlineStatus = ''
+    onlineError = mapRoomRpcError(error)
+  }
+  render()
+}
+
+function isOnlineGame(): boolean {
+  return onlineRoom !== null && onlineRoom.snapshot.room.status !== 'lobby'
+}
+
+function isOnlinePlayerTurn(): boolean {
+  return Boolean(onlineRoom && isMyTurn(gameState, onlineRoom.seatIndex))
+}
+
+function applyOnlineSnapshot(snapshot: RoomSnapshot): void {
+  if (!onlineRoom || snapshot.room.version < onlineRoom.version) return
+  const myPlayerIndex = snapshot.players.findIndex((player) => player.user_id === onlineRoom?.userId)
+  const myPlayer = snapshot.players[myPlayerIndex]
+  if (!myPlayer || myPlayerIndex < 0) {
+    onlineError = 'Twoje konto nie jest już członkiem tego pokoju.'
+    render()
+    return
+  }
+  const gamePlayerIndex = snapshot.room.state?.players.findIndex(
+    (player) => player.id === onlineRoom?.userId,
+  ) ?? -1
+  const stateChanged = snapshot.room.version !== onlineRoom.version
+  onlineRoom = {
+    ...onlineRoom,
+    code: snapshot.room.code,
+    seatIndex: gamePlayerIndex >= 0 ? gamePlayerIndex : myPlayerIndex,
+    version: snapshot.room.version,
+    snapshot,
+  }
+  privateMaxPlayers = snapshot.room.max_players
+  privateHintsEnabled = snapshot.room.hints_enabled
+  onlineError = ''
+  if (snapshot.room.state) {
+    gameState = snapshot.room.state
+    lastMove = null
+    if (stateChanged) {
+      draftPlacements = []
+      draftStartCursor = null
+      selectedTileId = null
+      updateBoardCursor(null)
+      boardScale = 1
+      exchangeMode = false
+      exchangeIndexes = []
+      pendingMoveApproval = null
+      validationStatus = ''
+      blankPickerTileId = null
+      lastMove = null
+      clearHint()
+      pendingMoveApproval = null
+    }
+  }
+  handoffPending = false
+  currentView = snapshot.room.status === 'lobby' ? 'room-lobby' : 'game'
+  render()
+}
+
+async function refreshOnlineSnapshot(): Promise<void> {
+  if (!onlineRoom) return
+  try {
+    applyOnlineSnapshot(await fetchRoomSnapshot(onlineRoom.roomId))
+  } catch (error) {
+    onlineError = mapRoomRpcError(error)
+    render()
+  }
+}
+
+async function connectToOnlineRoom(info: StoredOnlineRoom): Promise<void> {
+  onlineBusy = true
+  onlineError = ''
+  onlineStatus = ''
+  render()
+  try {
+    const userId = await ensureAnonymousSession()
+    const snapshot = await fetchRoomSnapshot(info.roomId)
+    const playerIndex = snapshot.players.findIndex(({ user_id }) => user_id === userId)
+    if (playerIndex < 0) throw new Error('Twoje konto nie jest członkiem tego pokoju.')
+    const gamePlayerIndex = snapshot.room.state?.players.findIndex(({ id }) => id === userId) ?? -1
+    botTurnRequestId += 1
+    botThinking = false
+    botStatus = ''
+    onlineRoom?.unsubscribe()
+    draftPlacements = []
+    draftStartCursor = null
+    selectedTileId = null
+    updateBoardCursor(null)
+    blankPickerTileId = null
+    exchangeMode = false
+    exchangeIndexes = []
+    clearHint()
+    onlineRoom = {
+      ...info,
+      seatIndex: gamePlayerIndex >= 0 ? gamePlayerIndex : playerIndex,
+      userId,
+      version: snapshot.room.version,
+      snapshot,
+      unsubscribe: () => undefined,
+    }
+    saveOnlineRoomInfo({ roomId: info.roomId, code: snapshot.room.code })
+    currentView = snapshot.room.status === 'lobby' ? 'room-lobby' : 'game'
+    applyOnlineSnapshot(snapshot)
+    onlineRoom.unsubscribe = subscribeToRoom(
+      info.roomId,
+      applyOnlineSnapshot,
+      (error) => {
+        onlineError = mapRoomRpcError(error)
+        render()
+      },
+    )
+  } catch (error) {
+    onlineError = mapRoomRpcError(error)
+    render()
+  } finally {
+    onlineBusy = false
+    render()
+  }
+}
+
+async function createPrivateRoom(): Promise<void> {
+  const playerName = privatePlayerName.trim()
+  if (!playerName) {
+    privateRoomError = 'Wpisz swój nick.'
+    renderLobby(true)
+    return
+  }
+  if (!isOnlineConfigured()) {
+    privateRoomError = 'Pokoje online nie są skonfigurowane.'
+    renderLobby(true)
+    return
+  }
+  privateRoomBusy = true
+  privateRoomError = ''
+  renderLobby(true)
+  savePlayerName(playerName)
+  try {
+    const created = await createRoom(playerName, privateMaxPlayers, privateHintsEnabled)
+    saveOnlineRoomInfo({ roomId: created.roomId, code: created.code })
+    await connectToOnlineRoom({ roomId: created.roomId, code: created.code })
+  } catch (error) {
+    privateRoomError = mapRoomRpcError(error)
+    renderLobby(true)
+  } finally {
+    privateRoomBusy = false
+    if (currentView === 'lobby') renderLobby(true)
+  }
+}
+
+async function joinPrivateRoom(): Promise<void> {
+  const playerName = privatePlayerName.trim()
+  if (!playerName) {
+    privateRoomError = 'Wpisz swój nick.'
+    renderLobby(true)
+    return
+  }
+  if (!isValidRoomCode(privateRoomCode)) {
+    privateRoomError = 'Wpisz poprawny 6-cyfrowy kod pokoju.'
+    renderLobby(true)
+    return
+  }
+  if (!isOnlineConfigured()) {
+    privateRoomError = 'Pokoje online nie są skonfigurowane.'
+    renderLobby(true)
+    return
+  }
+  privateRoomBusy = true
+  privateRoomError = ''
+  renderLobby(true)
+  savePlayerName(playerName)
+  try {
+    const joined = await joinRoom(privateRoomCode, playerName)
+    saveOnlineRoomInfo({ roomId: joined.roomId, code: joined.code })
+    await connectToOnlineRoom({ roomId: joined.roomId, code: joined.code })
+  } catch (error) {
+    privateRoomError = mapRoomRpcError(error)
+    renderLobby(true)
+  } finally {
+    privateRoomBusy = false
+    if (currentView === 'lobby') renderLobby(true)
+  }
+}
+
+async function commitOnlineState(nextState: GameState): Promise<void> {
+  if (!onlineRoom || !isOnlinePlayerTurn() || onlineBusy) return
+  const roomId = onlineRoom.roomId
+  const expectedVersion = onlineRoom.version
+  const nextStatus = nextState.status === 'finished' ? 'finished' : 'playing'
+  const previousState = gameState
+  onlineBusy = true
+  onlineError = ''
+  gameState = nextState
+  handoffPending = false
+  render()
+  try {
+    const result = await commitRoomState(roomId, expectedVersion, nextState, nextStatus)
+    if (isRoomCommitConflict(result)) {
+      gameState = previousState
+      await refreshOnlineSnapshot()
+      onlineError = 'Stan pokoju zmienił się na innym urządzeniu. Pobrano najnowszą wersję.'
+      return
+    }
+    if (onlineRoom?.roomId === roomId) {
+      if (onlineRoom.version > result.current_version) {
+        await refreshOnlineSnapshot()
+      } else {
+        onlineRoom.version = result.current_version
+        onlineRoom.snapshot = {
+          ...onlineRoom.snapshot,
+          room: {
+            ...onlineRoom.snapshot.room,
+            state: nextState,
+            status: nextStatus,
+            version: result.current_version,
+          },
+        }
+        gameState = nextState
+      }
+    }
+  } catch (error) {
+    const message = mapRoomRpcError(error)
+    gameState = previousState
+    await refreshOnlineSnapshot()
+    onlineError = message
+  } finally {
+    onlineBusy = false
+    render()
+  }
+}
+
+async function startOnlineGame(): Promise<void> {
+  if (!onlineRoom || onlineBusy || onlineRoom.snapshot.room.host_id !== onlineRoom.userId) return
+  if (onlineRoom.snapshot.players.length < 2) {
+    onlineError = 'Do rozpoczęcia gry potrzeba co najmniej 2 graczy.'
+    render()
+    return
+  }
+  onlineBusy = true
+  onlineError = ''
+  try {
+    const initialState = createOnlineInitialGameState(onlineRoom.snapshot.players)
+    const result = await commitRoomState(
+      onlineRoom.roomId,
+      onlineRoom.version,
+      initialState,
+      'playing',
+    )
+    if (isRoomCommitConflict(result)) {
+      await refreshOnlineSnapshot()
+      onlineError = 'Ustawienia pokoju zmieniły się. Odświeżono poczekalnię.'
+      return
+    }
+    if (onlineRoom.version > result.current_version) {
+      await refreshOnlineSnapshot()
+    } else {
+      onlineRoom.version = result.current_version
+      onlineRoom.snapshot = {
+        ...onlineRoom.snapshot,
+        room: {
+          ...onlineRoom.snapshot.room,
+          state: initialState,
+          status: 'playing',
+          version: result.current_version,
+        },
+      }
+      gameState = initialState
+      currentView = 'game'
+    }
+    onlineError = ''
+  } catch (error) {
+    const message = mapRoomRpcError(error)
+    await refreshOnlineSnapshot()
+    onlineError = message
+  } finally {
+    onlineBusy = false
+    render()
+  }
+}
+
+async function saveOnlineSettings(): Promise<void> {
+  if (!onlineRoom || onlineBusy || onlineRoom.snapshot.room.host_id !== onlineRoom.userId) return
+  onlineBusy = true
+  onlineError = ''
+  try {
+    await updateRoomSettings(onlineRoom.roomId, privateMaxPlayers, privateHintsEnabled)
+    await refreshOnlineSnapshot()
+  } catch (error) {
+    const message = mapRoomRpcError(error)
+    await refreshOnlineSnapshot()
+    onlineError = message
+    render()
+  } finally {
+    onlineBusy = false
+    render()
+  }
+}
+
+async function exitOnlineRoom(): Promise<void> {
+  if (!onlineRoom || onlineBusy) return
+  onlineBusy = true
+  onlineError = ''
+  render()
+  try {
+    await leaveRoom(onlineRoom.roomId)
+    onlineRoom.unsubscribe()
+    onlineRoom = null
+    saveOnlineRoomInfo(null)
+    currentView = 'lobby'
+    render()
+  } catch (error) {
+    onlineError = mapRoomRpcError(error)
+  } finally {
+    onlineBusy = false
+    render()
+  }
+}
+
 function persistGameState(): void {
   const save: GameSave = {
     version: 3,
@@ -182,7 +602,7 @@ function makeLastMove(proposal: MoveProposal, playerId: string): LastMove {
 }
 
 function startLocalHandoff(message: string): void {
-  handoffPending = gameMode === 'two-player' && gameState.status === 'playing'
+  handoffPending = !isOnlineGame() && gameMode === 'two-player' && gameState.status === 'playing'
   handoffMessage = message
 }
 
@@ -210,6 +630,11 @@ function updateBoardCursor(cursor: BoardCursor | null): void {
 }
 
 function getRackPlayer(): GameState['players'][number] {
+  if (isOnlineGame() && onlineRoom) {
+    const player = gameState.players[onlineRoom.seatIndex]
+    if (!player) throw new Error('Nie znaleziono gracza przy stojaku.')
+    return player
+  }
   if (gameMode === 'solo') {
     const player = gameState.players[0]
     if (!player) throw new Error('Nie znaleziono gracza przy stojaku.')
@@ -219,7 +644,7 @@ function getRackPlayer(): GameState['players'][number] {
 }
 
 function isBotTurn(): boolean {
-  return gameMode === 'solo' && gameState.currentPlayerIndex === 1
+  return !isOnlineGame() && gameMode === 'solo' && gameState.currentPlayerIndex === 1
 }
 
 function hasGameProgress(): boolean {
@@ -324,7 +749,7 @@ function getPointClass(points: number, letter: string): string {
 }
 
 function getTileLabel(tile: Tile): string {
-  return tile.isBlank && tile.letter === ' ' ? '◇' : tile.letter
+  return tile.isBlank && !tile.letter ? '◇' : tile.letter
 }
 
 function renderBoard(analysis: MoveAnalysisResult | null): string {
@@ -380,14 +805,14 @@ function renderBoard(analysis: MoveAnalysisResult | null): string {
         ? `<span class="draft-score-badge" aria-label="Suma ruchu +${analysis.proposal.totalScore}">+${analysis.proposal.totalScore}</span>`
         : ''
       const tileDescription = tile
-        ? `, ${tile.isBlank ? 'blank ' : ''}${draft ? 'tymczasowa płytka' : isHint ? 'proponowana płytka' : 'zatwierdzona płytka'} ${tile.letter}, ${tile.points} pkt`
+        ? `, ${tile.isBlank ? 'blank ' : ''}${draft ? 'tymczasowa płytka' : isHint ? 'proponowana płytka' : 'zatwierdzona płytka'} ${getTileLabel(tile)}, ${tile.points} pkt`
         : square.bonus
           ? `, premia ${square.bonus}`
           : isStart
             ? ', pole startowe'
             : ', puste'
 
-      return `<button type="button" class="board-cell ${bonusClass} ${tileClass} ${cursorClass}" data-cell-row="${row}" data-cell-col="${col}" aria-label="Wiersz ${row + 1}, kolumna ${col + 1}${tileDescription}${cursorClass ? ', kursor aktywny' : ''}" ${isBotTurn() || handoffPending ? 'disabled' : ''}>${content}${cursor}${scoreBadge}</button>`
+      return `<button type="button" class="board-cell ${bonusClass} ${tileClass} ${cursorClass}" data-cell-row="${row}" data-cell-col="${col}" aria-label="Wiersz ${row + 1}, kolumna ${col + 1}${tileDescription}${cursorClass ? ', kursor aktywny' : ''}" ${isBotTurn() || handoffPending || (isOnlineGame() && !isOnlinePlayerTurn()) || onlineBusy ? 'disabled' : ''}>${content}${cursor}${scoreBadge}</button>`
     }).join(''),
   ).join('')
 }
@@ -411,6 +836,7 @@ function renderRack(): string {
       ? exchangeIndexes.includes(index)
       : visibleTile?.id === selectedTileId
     const disabled = gameState.status === 'finished' || isBotTurn() || botThinking ||
+      (isOnlineGame() && (!isOnlinePlayerTurn() || onlineBusy)) ||
       (exchangeMode
         ? !visibleTile || (!selected && exchangeIndexes.length >= exchangeLimit)
         : !visibleTile && !selectedTileId && draftPlacements.length === 0)
@@ -421,7 +847,7 @@ function renderRack(): string {
       ? `<span class="tile-letter">${escapeHtml(getTileLabel(visibleTile))}</span><span class="tile-points">${visibleTile.points}</span>`
       : ''
 
-    return `<button type="button" class="rack-slot ${visibleTile ? `tile ${getPointClass(visibleTile.points, visibleTile.letter)}${visibleTile.isBlank ? ' tile-blank' : ''}` : 'rack-slot-empty'}${selected ? ' rack-slot-selected' : ''}${hinted ? ' rack-slot-hinted' : ''}" data-rack-index="${index}" aria-label="Slot ${index + 1}${visibleTile ? `, ${visibleTile.isBlank ? 'blank' : visibleTile.letter}, ${visibleTile.points} pkt` : ', pusty'}${hinted ? ', użyta w podpowiedzi' : ''}${selectedLabel}" ${disabled ? 'disabled' : ''}>${tileContent}</button>`
+    return `<button type="button" class="rack-slot ${visibleTile ? `tile ${getPointClass(visibleTile.points, visibleTile.letter)}${visibleTile.isBlank ? ' tile-blank' : ''}` : 'rack-slot-empty'}${selected ? ' rack-slot-selected' : ''}${hinted ? ' rack-slot-hinted' : ''}" data-rack-index="${index}" aria-label="Slot ${index + 1}${visibleTile ? `, ${getTileLabel(visibleTile)}, ${visibleTile.points} pkt` : ', pusty'}${hinted ? ', użyta w podpowiedzi' : ''}${selectedLabel}" ${disabled ? 'disabled' : ''}>${tileContent}</button>`
   }).join('')
 }
 
@@ -517,9 +943,23 @@ function renderLobby(openNewGame = false): void {
                 <button type="button" class="button" data-action="discard-game">${activeSave.gameState.status === 'finished' ? 'Usuń' : 'Porzuć'}</button>
               </div>
             </li>
-          ` : '<li class="lobby-empty">Nie masz teraz aktywnej gry.</li>'}
+          ` : ''}
+          ${activeOnlineRoomInfo ? `
+            <li class="active-game-card">
+              <div class="active-game-details">
+                <span class="active-game-mode">Pokój prywatny · ${formatRoomCode(activeOnlineRoomInfo.code)}</span>
+                <span class="active-game-summary">Wróć do aktywnego pokoju online</span>
+              </div>
+              <div class="active-game-actions">
+                <button type="button" class="button button-primary" data-action="resume-online" ${onlineBusy ? 'disabled' : ''}>Wznów</button>
+              </div>
+            </li>
+          ` : ''}
+          ${!activeSave && !activeOnlineRoomInfo ? '<li class="lobby-empty">Nie masz teraz aktywnej gry.</li>' : ''}
         </ul>
       </section>
+      ${onlineError ? `<p class="online-error" role="alert">${escapeHtml(onlineError)}</p>` : ''}
+      ${onlineStatus ? `<p class="online-status" role="status">${escapeHtml(onlineStatus)}</p>` : ''}
 
       <section class="lobby-section history-section" aria-labelledby="game-history-title">
         <div class="lobby-section-heading">
@@ -543,11 +983,15 @@ function renderLobby(openNewGame = false): void {
           <div class="new-game-options">
             <button type="button" class="new-game-option${newGameMode === 'solo' ? ' is-selected' : ''}" data-action="select-new-game-mode" data-mode="solo" aria-pressed="${newGameMode === 'solo'}">
               <strong>Solo vs Bot</strong>
-              <span>Graj z komputerem</span>
+              <span>z komputerem</span>
             </button>
             <button type="button" class="new-game-option${newGameMode === 'two-player' ? ' is-selected' : ''}" data-action="select-new-game-mode" data-mode="two-player" aria-pressed="${newGameMode === 'two-player'}">
               <strong>Gra lokalna</strong>
-              <span>Od 2 do 4 graczy</span>
+              <span>2–4 graczy</span>
+            </button>
+            <button type="button" class="new-game-option${newGameMode === 'private-room' ? ' is-selected' : ''}" data-action="select-new-game-mode" data-mode="private-room" aria-pressed="${newGameMode === 'private-room'}">
+              <strong>Pokój prywatny</strong>
+              <span>graj online</span>
             </button>
           </div>
         </div>
@@ -566,8 +1010,39 @@ function renderLobby(openNewGame = false): void {
               ${[2, 3, 4].map((count) => `<button type="button" class="player-count-option${newGamePlayerCount === count ? ' is-selected' : ''}" data-action="select-player-count" data-count="${count}" aria-pressed="${newGamePlayerCount === count}" ${newGameMode !== 'two-player' ? 'disabled' : ''}>${count}</button>`).join('')}
             </div>
           </div>
+          <div class="private-room-panel new-game-panel" aria-hidden="${newGameMode !== 'private-room'}">
+            <div class="private-room-tabs" role="group" aria-label="Akcja dla pokoju prywatnego">
+              <button type="button" class="button${privateRoomAction === 'create' ? ' is-selected' : ''}" data-action="private-room-action" data-value="create" aria-pressed="${privateRoomAction === 'create'}">Stwórz pokój</button>
+              <button type="button" class="button${privateRoomAction === 'join' ? ' is-selected' : ''}" data-action="private-room-action" data-value="join" aria-pressed="${privateRoomAction === 'join'}">Dołącz</button>
+            </div>
+            <label class="online-field">
+              <span>Twój nick</span>
+              <input class="button online-input" type="text" maxlength="20" autocomplete="nickname" data-online-input="name" value="${escapeHtml(privatePlayerName)}" placeholder="Wpisz nick">
+            </label>
+            ${privateRoomAction === 'create' ? `
+              <div class="online-field">
+                <span>Maksymalna liczba graczy</span>
+                <div class="player-count-options">
+                  ${[2, 3, 4].map((count) => `<button type="button" class="player-count-option${privateMaxPlayers === count ? ' is-selected' : ''}" data-action="private-max-players" data-count="${count}" aria-pressed="${privateMaxPlayers === count}">${count}</button>`).join('')}
+                </div>
+              </div>
+              <label class="online-toggle">
+                <input type="checkbox" data-online-input="hints" ${privateHintsEnabled ? 'checked' : ''}>
+                <span>Podpowiedzi</span>
+                <strong>${privateHintsEnabled ? 'Wł.' : 'Wył.'}</strong>
+              </label>
+            ` : `
+              <label class="online-field">
+                <span>Kod pokoju</span>
+                <input class="button online-input online-code-input" type="text" maxlength="8" inputmode="numeric" autocomplete="one-time-code" data-online-input="code" value="${escapeHtml(privateRoomCode)}" placeholder="123 456">
+              </label>
+            `}
+            ${privateRoomError ? `<p class="online-error" role="alert">${escapeHtml(privateRoomError)}</p>` : ''}
+            ${!isOnlineConfigured() ? '<p class="online-error" role="status">Pokoje online nie są skonfigurowane.</p>' : ''}
+            <button type="button" class="button button-primary new-game-start" data-action="${privateRoomAction === 'create' ? 'create-private-room' : 'join-private-room'}" ${privateRoomBusy || !isOnlineConfigured() ? 'disabled' : ''}>${privateRoomBusy ? 'Łączenie…' : privateRoomAction === 'create' ? 'Stwórz pokój' : 'Dołącz do pokoju'}</button>
+          </div>
         </div>
-        <button type="button" class="button button-primary new-game-start" data-action="start-configured-game">Rozpocznij grę</button>
+        ${newGameMode !== 'private-room' ? '<button type="button" class="button button-primary new-game-start" data-action="start-configured-game">Rozpocznij grę</button>' : ''}
       </div>
     </dialog>
   `
@@ -576,7 +1051,75 @@ function renderLobby(openNewGame = false): void {
   }
 }
 
+function renderRoomLobby(): void {
+  if (!onlineRoom) {
+    currentView = 'lobby'
+    renderLobby()
+    return
+  }
+  const { room, players } = onlineRoom.snapshot
+  const isHost = room.host_id === onlineRoom.userId
+  const colorNames = ['Niebieski', 'Czerwony', 'Zielony', 'Żółty']
+  appRoot.classList.add('lobby-app')
+  applyTheme()
+  appRoot.innerHTML = `
+    <header class="lobby-header">
+      <div>
+        <p class="lobby-eyebrow">Poczekalnia</p>
+        <h1>Pokój prywatny</h1>
+      </div>
+      <button type="button" class="button" data-action="show-lobby">Ekran startowy</button>
+    </header>
+    <main class="lobby-content room-lobby-content">
+      <section class="lobby-section room-code-card">
+        <span class="lobby-eyebrow">Kod dołączania</span>
+        <strong class="room-code">${formatRoomCode(room.code)}</strong>
+        <button type="button" class="button" data-action="copy-room-code">Kopiuj kod</button>
+      </section>
+      <section class="lobby-section">
+        <div class="lobby-section-heading"><h2>Gracze (${players.length}/${room.max_players})</h2></div>
+        <ul class="room-player-list">
+          ${players.map((player) => `
+            <li class="room-player player-${player.seat_index + 1}">
+              <span class="room-player-color" aria-label="${colorNames[player.seat_index] ?? 'Gracz'}"></span>
+              <strong>${escapeHtml(player.name)}</strong>
+              ${player.user_id === room.host_id ? '<span class="room-host-badge">Host</span>' : ''}
+              <span class="room-player-seat">Gracz ${player.seat_index + 1}</span>
+            </li>
+          `).join('')}
+        </ul>
+      </section>
+      ${isHost ? `
+        <section class="lobby-section room-settings">
+          <div class="lobby-section-heading"><h2>Ustawienia pokoju</h2></div>
+          <label class="online-field">
+            <span>Maksymalna liczba graczy</span>
+            <select class="button online-input" data-action="room-max-players">
+              ${[2, 3, 4].map((count) => `<option value="${count}"${room.max_players === count ? ' selected' : ''}>${count}</option>`).join('')}
+            </select>
+          </label>
+          <label class="online-toggle">
+            <input type="checkbox" data-action="room-hints" ${room.hints_enabled ? 'checked' : ''}>
+            <span>Podpowiedzi</span>
+            <strong>${room.hints_enabled ? 'Wł.' : 'Wył.'}</strong>
+          </label>
+        </section>
+      ` : ''}
+      ${onlineError ? `<p class="online-error" role="alert">${escapeHtml(onlineError)}</p>` : ''}
+      ${onlineStatus ? `<p class="online-status" role="status">${escapeHtml(onlineStatus)}</p>` : ''}
+      <div class="room-lobby-actions">
+        ${isHost ? `<button type="button" class="button button-primary" data-action="start-online-game" ${players.length < 2 || onlineBusy ? 'disabled' : ''}>Rozpocznij grę</button>` : '<p class="preview-hint">Oczekiwanie na rozpoczęcie gry przez hosta…</p>'}
+        <button type="button" class="button" data-action="leave-online-room" ${onlineBusy ? 'disabled' : ''}>Wyjdź z pokoju</button>
+      </div>
+    </main>
+  `
+}
+
 function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
+  if (currentView === 'room-lobby') {
+    renderRoomLobby()
+    return
+  }
   if (currentView === 'lobby') {
     renderLobby()
     return
@@ -591,7 +1134,11 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   const geometryAnalysis = gameState.status === 'playing' ? getDraftAnalysis(false) : null
   const canPlay = geometryAnalysis?.ok === true
   const isPlaying = gameState.status === 'playing'
-  const canAct = isPlaying && !isBotTurn() && !botThinking && !handoffPending
+  const isOnline = isOnlineGame()
+  const onlineTurn = !isOnline || isOnlinePlayerTurn()
+  const localHandoff = handoffPending && !isOnline
+  const canAct = isPlaying && !isBotTurn() && !botThinking && !handoffPending &&
+    onlineTurn && !onlineBusy
   const exchangeLimit = Math.min(
     gameState.bag.length,
     player.rack.filter((tile) => tile !== null).length,
@@ -607,11 +1154,11 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           <button type="button" class="button button-help" data-action="help" aria-label="Instrukcja" title="Instrukcja">?</button>
           <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
           <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
-          <select class="button button-mode" data-action="game-mode" aria-label="Tryb gry" ${hasGameProgress() ? 'disabled' : ''}>
+          ${!isOnline ? `<select class="button button-mode" data-action="game-mode" aria-label="Tryb gry" ${hasGameProgress() ? 'disabled' : ''}>
             <option value="two-player"${gameMode === 'two-player' ? ' selected' : ''}>Lokalna</option>
             <option value="solo"${gameMode === 'solo' ? ' selected' : ''}>Solo vs Bot</option>
-          </select>
-          ${gameMode === 'solo' ? `
+          </select>` : ''}
+          ${!isOnline && gameMode === 'solo' ? `
             <label class="bot-difficulty-label" for="bot-difficulty">
               <span>Poziom bota</span>
               <select id="bot-difficulty" class="button button-difficulty" data-action="bot-difficulty" aria-label="Poziom trudności bota" ${hasGameProgress() ? 'disabled' : ''}>
@@ -640,7 +1187,11 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
       </section>
 
       <div class="move-info">
-        <div class="move-preview" aria-live="polite">${handoffPending
+        <div class="move-preview" aria-live="polite">${isOnline && onlineError
+          ? `<p class="preview-error" role="status">${escapeHtml(onlineError)}</p>`
+          : isOnline && !onlineTurn
+            ? `<p class="preview-hint online-turn-status" role="status">Tura gracza ${escapeHtml(getCurrentPlayer().name)}…</p>`
+            : localHandoff
           ? '<p class="preview-hint">Przekazanie telefonu — ruch jest zablokowany.</p>'
           : renderPreview(analysis)}</div>
         <div class="move-meta">
@@ -650,12 +1201,12 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
       </div>
 
       <section class="play-panel" aria-label="Stojak i ruch">
-        ${handoffPending
+        ${localHandoff
           ? `<div class="handoff-panel handoff-player-${gameState.currentPlayerIndex + 1}"><p class="handoff-last-move">${escapeHtml(handoffMessage)}</p><strong>Podaj telefon: ${escapeHtml(player.name)}</strong><button type="button" class="button button-primary" data-action="show-rack">Pokaż litery</button></div>`
           : `<div class="rack-grid${gameState.players.length <= 2 ? ' rack-grid-double' : ''}" aria-label="Stojak gracza ${escapeHtml(player.name)}">${renderRack()}</div>`}
       </section>
-      <footer class="action-grid" ${handoffPending ? 'aria-hidden="true"' : ''}>
-        ${handoffPending ? '' : `
+      <footer class="action-grid" ${localHandoff ? 'aria-hidden="true"' : ''}>
+        ${localHandoff ? '' : `
         ${exchangeMode ? `
           <div class="exchange-panel">
             <p>Możesz wymienić maksymalnie ${exchangeLimit} płytek. Zaznaczono: ${exchangeIndexes.length}.</p>
@@ -671,7 +1222,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           </div>
           <div class="action-row action-row-secondary">
             <button type="button" class="button button-pass" data-action="pass" ${canAct ? '' : 'disabled'}>Pomiń turę</button>
-            <button type="button" class="button" data-action="hint" ${canAct && !hintBusy ? '' : 'disabled'}>${hintProposal ? 'Zatwierdź' : 'Podpowiedź'}</button>
+            ${isOnline && !onlineRoom?.snapshot.room.hints_enabled ? '' : `<button type="button" class="button" data-action="hint" ${canAct && !hintBusy ? '' : 'disabled'}>${hintProposal ? 'Zatwierdź' : 'Podpowiedź'}</button>`}
             <button type="button" class="button" data-action="shuffle" ${canAct ? '' : 'disabled'}>Mieszaj</button>
             <button type="button" class="button" data-action="exchange" ${canAct && gameState.bag.length > 0 && draftPlacements.length === 0 ? '' : 'disabled'}>Wymień</button>
           </div>
@@ -796,43 +1347,24 @@ function renderMoveApproval(): string {
 }
 
 function renderBlankPicker(): string {
-  const placement = draftPlacements.find(({ tileId }) => tileId === blankPickerTileId)
-  if (!blankPickerTileId || !placement) return ''
-  const tile = getCurrentPlayer().rack.find((candidate) => candidate?.id === blankPickerTileId)
-  if (!tile?.isBlank) return ''
-
+  if (!blankPickerTileId) return ''
+  const assignedLetter = draftPlacements.find(
+    (placement) => placement.tileId === blankPickerTileId,
+  )?.assignedLetter
   return `
     <dialog class="blank-picker-dialog" data-blank-picker aria-labelledby="blank-picker-title">
       <div class="blank-picker-content">
         <h2 id="blank-picker-title">Wybierz literę dla blanka</h2>
-        <p>Blank zawsze ma wartość 0 pkt. Anulowanie cofnie go na stojak.</p>
-        <div class="letter-choice-grid" role="group" aria-label="Polski alfabet">
-          ${POLISH_ALPHABET.map((letter) =>
-            `<button type="button" class="button letter-choice${placement.assignedLetter === letter ? ' is-selected' : ''}" data-blank-letter="${letter}" aria-label="Przypisz literę ${letter}">${letter}</button>`,
-          ).join('')}
+        <p>Blank ma 0 punktów i zastąpi wybraną literę.</p>
+        <div class="letter-choice-grid" role="group" aria-label="Wybór litery">
+          ${POLISH_ALPHABET.map((letter) => `
+            <button type="button" class="letter-choice${assignedLetter === letter ? ' is-selected' : ''}" data-blank-letter="${letter}" aria-pressed="${assignedLetter === letter}">${letter}</button>
+          `).join('')}
         </div>
-        <button type="button" class="button blank-picker-cancel" data-blank-cancel>Anuluj i cofnij blank</button>
+        <button type="button" class="button blank-picker-cancel" data-blank-cancel>Anuluj i oddaj blank</button>
       </div>
     </dialog>
   `
-}
-
-function cancelBlankSelection(): void {
-  const tileId = blankPickerTileId
-  if (!tileId) return
-  const placement = draftPlacements.find((draft) => draft.tileId === tileId)
-  if (placement) {
-    const direction = boardCursorState.cursor?.direction ??
-      draftStartCursor?.direction ??
-      boardCursorState.preferredDirection
-    updateBoardCursor({ row: placement.row, col: placement.col, direction })
-  }
-  draftPlacements = removeDraftPlacement(draftPlacements, tileId)
-  if (draftPlacements.length === 0) draftStartCursor = null
-  blankPickerTileId = null
-  clearHint()
-  validationStatus = ''
-  render()
 }
 
 function commitProposedMove(proposal: MoveProposal): void {
@@ -844,7 +1376,21 @@ function commitProposedMove(proposal: MoveProposal): void {
 
   const activePlayerName = getCurrentPlayer().name
   lastMove = makeLastMove(proposal, getCurrentPlayer().id)
-  gameState = commitMove(gameState, proposal)
+  const nextState = commitMove(gameState, proposal)
+  if (isOnlineGame()) {
+    clearHint()
+    pendingMoveApproval = null
+    validationStatus = ''
+    draftPlacements = []
+    draftStartCursor = null
+    selectedTileId = null
+    updateBoardCursor(null)
+    blankPickerTileId = null
+    botStatus = ''
+    void commitOnlineState(nextState)
+    return
+  }
+  gameState = nextState
   startLocalHandoff(`${activePlayerName} ułożył(a): ${proposal.words.map(({ word }) => word).join(', ')} (+${proposal.totalScore} pkt).`)
   clearHint()
   pendingMoveApproval = null
@@ -868,6 +1414,14 @@ function beginMoveApproval(proposal: MoveProposal): void {
   }
 
   const { mainWord, crossWords } = findUnknownMoveWords(proposal, dictionary)
+  if (isOnlineGame() && (mainWord || crossWords.length > 0)) {
+    const unknownWords = [mainWord, ...crossWords]
+      .filter((word): word is string => word !== null)
+      .join(', ')
+    validationStatus = `Słowa spoza słownika: ${unknownWords}. Zagranie nie zostało zapisane.`
+    render()
+    return
+  }
   if (!mainWord && crossWords.length === 0) {
     commitProposedMove(proposal)
     return
@@ -1072,7 +1626,13 @@ function runBotTurn(): void {
 }
 
 async function showHint(): Promise<void> {
-  if (hintBusy || isBotTurn() || botThinking || gameState.status !== 'playing') return
+  if (
+    hintBusy ||
+    isBotTurn() ||
+    botThinking ||
+    gameState.status !== 'playing' ||
+    (isOnlineGame() && (!isOnlinePlayerTurn() || !onlineRoom?.snapshot.room.hints_enabled))
+  ) return
   clearHint()
   const requestId = hintRequestId
   if (draftPlacements.length > 0) {
@@ -1178,13 +1738,16 @@ function zoomToCell(row: number, col: number): void {
 function updateCurrentRack(rack: GameState['players'][number]['rack']): void {
   clearHint()
   validationStatus = ''
+  const rackPlayerIndex = isOnlineGame() && onlineRoom
+    ? onlineRoom.seatIndex
+    : gameState.currentPlayerIndex
   gameState = {
     ...gameState,
     players: gameState.players.map((player, index) =>
-      index === gameState.currentPlayerIndex ? { ...player, rack } : player,
+      index === rackPlayerIndex ? { ...player, rack } : player,
     ),
   }
-  persistGameState()
+  if (!isOnlineGame()) persistGameState()
 }
 
 function findNextOpenCell(from: BoardCursor, includeCurrent = false): BoardCursor | null {
@@ -1252,9 +1815,28 @@ function moveDraftToRack(tileId: string, rackIndex: number): void {
   selectedTileId = null
 }
 
+function cancelBlankSelection(): void {
+  const tileId = blankPickerTileId
+  if (!tileId) return
+  draftPlacements = removeDraftPlacement(draftPlacements, tileId)
+  blankPickerTileId = null
+  if (draftPlacements.length === 0) draftStartCursor = null
+  selectedTileId = null
+  clearHint()
+  validationStatus = ''
+  render()
+}
+
 function undoAutoPlacement(): boolean {
   const cursor = boardCursorState.cursor
-  if (!cursor || draftPlacements.length === 0 || isBotTurn() || botThinking) {
+  if (
+    !cursor ||
+    draftPlacements.length === 0 ||
+    isBotTurn() ||
+    botThinking ||
+    onlineBusy ||
+    (isOnlineGame() && !isOnlinePlayerTurn())
+  ) {
     return false
   }
 
@@ -1278,7 +1860,7 @@ function undoAutoPlacement(): boolean {
       const removedPlacement = draftPlacements[draftIndex]
       if (!removedPlacement) return false
       draftPlacements = removeDraftPlacement(draftPlacements, removedPlacement.tileId)
-      if (removedPlacement?.tileId === blankPickerTileId) blankPickerTileId = null
+      if (removedPlacement.tileId === blankPickerTileId) blankPickerTileId = null
       updateBoardCursor({ row, col, direction: cursor.direction })
       if (draftPlacements.length === 0) draftStartCursor = null
       selectedTileId = null
@@ -1342,9 +1924,14 @@ function completeDrop(event: PointerEvent, source: DragSource): void {
       clearHint()
       selectedTileId = null
     } else {
+      const sourceTile = getCurrentPlayer().rack.find((tile) => tile?.id === source.tileId)
+      if (!sourceTile) return
       draftPlacements = draftPlacements.map((placement, index) =>
-        index === targetDraftIndex ? { ...placement, tileId: source.tileId } : placement,
+        index === targetDraftIndex
+          ? { ...placement, tileId: source.tileId, assignedLetter: null }
+          : placement,
       )
+      if (sourceTile.isBlank) blankPickerTileId = sourceTile.id
       clearHint()
       selectedTileId = null
     }
@@ -1373,6 +1960,7 @@ appRoot.addEventListener('pointerdown', (event) => {
     handoffPending ||
     isBotTurn() ||
     botThinking ||
+    onlineBusy ||
     exchangeMode
   ) return
   const target = event.target instanceof Element ? event.target : null
@@ -1408,14 +1996,18 @@ appRoot.addEventListener('pointerdown', (event) => {
   let source: DragSource | null = null
   let origin: HTMLElement = target as HTMLElement
 
-  if (rackSlot?.dataset.rackIndex !== undefined) {
+  const canManipulateRack = !isOnlineGame() || isOnlinePlayerTurn()
+  if (canManipulateRack && rackSlot?.dataset.rackIndex !== undefined) {
     const index = Number(rackSlot.dataset.rackIndex)
     const tile = getCurrentPlayer().rack[index]
-    if (tile && !draftPlacements.some((placement) => placement.tileId === tile.id)) {
+    if (
+      tile &&
+      !draftPlacements.some((placement) => placement.tileId === tile.id)
+    ) {
       source = { kind: 'rack', tileId: tile.id }
       origin = rackSlot
     }
-  } else if (boardCell?.dataset.cellRow !== undefined && boardCell.dataset.cellCol !== undefined) {
+  } else if (canManipulateRack && boardCell?.dataset.cellRow !== undefined && boardCell.dataset.cellCol !== undefined) {
     const draft = draftPlacements.find(
       (placement) =>
         placement.row === Number(boardCell.dataset.cellRow) &&
@@ -1571,6 +2163,8 @@ document.addEventListener('keydown', (event) => {
     !boardCursorState.cursor ||
     isBotTurn() ||
     botThinking ||
+    onlineBusy ||
+    (isOnlineGame() && !isOnlinePlayerTurn()) ||
     gameState.status !== 'playing'
   ) {
     return
@@ -1595,8 +2189,24 @@ document.addEventListener('keydown', (event) => {
 })
 
 appRoot.addEventListener('change', (event) => {
-  if (!(event.target instanceof HTMLSelectElement)) return
-  const select = event.target
+  const target = event.target
+  if (target instanceof HTMLInputElement && target.dataset.action === 'room-hints') {
+    privateHintsEnabled = target.checked
+    void saveOnlineSettings()
+    return
+  }
+  if (target instanceof HTMLInputElement && target.dataset.onlineInput === 'hints') {
+    privateHintsEnabled = target.checked
+    renderLobby(true)
+    return
+  }
+  if (!(target instanceof HTMLSelectElement)) return
+  const select = target
+  if (select.dataset.action === 'room-max-players') {
+    privateMaxPlayers = Number(select.value)
+    void saveOnlineSettings()
+    return
+  }
   if (select.dataset.action === 'new-game-difficulty') {
     const selectedDifficulty = BOT_DIFFICULTIES.find(
       (difficulty) => difficulty === select.value,
@@ -1622,6 +2232,15 @@ appRoot.addEventListener('change', (event) => {
     if (selectedMode === 'two-player' || selectedMode === 'solo') {
       if (selectedMode !== gameMode) resetGame(selectedMode)
     }
+  }
+})
+
+appRoot.addEventListener('input', (event) => {
+  if (!(event.target instanceof HTMLInputElement)) return
+  if (event.target.dataset.onlineInput === 'name') {
+    privatePlayerName = event.target.value
+  } else if (event.target.dataset.onlineInput === 'code') {
+    privateRoomCode = event.target.value
   }
 })
 
@@ -1689,6 +2308,8 @@ appRoot.addEventListener('click', (event) => {
 
   const action = button.dataset.action
   if (action === 'open-new-game' || action === 'new-game') {
+    onlineRoom?.unsubscribe()
+    onlineRoom = null
     newGameMode = gameMode
     newGameDifficulty = botDifficulty
     currentView = 'lobby'
@@ -1701,10 +2322,34 @@ appRoot.addEventListener('click', (event) => {
   }
   if (action === 'select-new-game-mode') {
     const selectedMode = button.dataset.mode
-    if (selectedMode === 'solo' || selectedMode === 'two-player') {
+    if (selectedMode === 'solo' || selectedMode === 'two-player' || selectedMode === 'private-room') {
       newGameMode = selectedMode
       renderLobby(true)
     }
+    return
+  }
+  if (action === 'private-room-action') {
+    if (button.dataset.value === 'create' || button.dataset.value === 'join') {
+      privateRoomAction = button.dataset.value
+      privateRoomError = ''
+      renderLobby(true)
+    }
+    return
+  }
+  if (action === 'private-max-players') {
+    const count = Number(button.dataset.count)
+    if ([2, 3, 4].includes(count)) {
+      privateMaxPlayers = count
+      renderLobby(true)
+    }
+    return
+  }
+  if (action === 'create-private-room') {
+    void createPrivateRoom()
+    return
+  }
+  if (action === 'join-private-room') {
+    void joinPrivateRoom()
     return
   }
   if (action === 'select-player-count') {
@@ -1716,6 +2361,7 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'start-configured-game') {
+    if (newGameMode === 'private-room') return
     const activeSave = readGameSave()
     if (
       activeSave?.gameState.status === 'playing' &&
@@ -1729,8 +2375,26 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'show-lobby') {
+    onlineRoom?.unsubscribe()
+    onlineRoom = null
     currentView = 'lobby'
     render()
+    return
+  }
+  if (action === 'resume-online') {
+    if (activeOnlineRoomInfo) void connectToOnlineRoom(activeOnlineRoomInfo)
+    return
+  }
+  if (action === 'copy-room-code' && onlineRoom) {
+    void copyCurrentRoomCode()
+    return
+  }
+  if (action === 'start-online-game') {
+    void startOnlineGame()
+    return
+  }
+  if (action === 'leave-online-room') {
+    void exitOnlineRoom()
     return
   }
   if (action === 'show-rack') {
@@ -1780,8 +2444,24 @@ appRoot.addEventListener('click', (event) => {
   }
   if (action === 'exchange-confirm') {
     if (!exchangeMode || exchangeIndexes.length === 0) return
+    if (onlineBusy || (isOnlineGame() && !isOnlinePlayerTurn())) return
     const activePlayerName = getCurrentPlayer().name
-    gameState = exchangeTiles(gameState, exchangeIndexes)
+    const nextState = exchangeTiles(gameState, exchangeIndexes)
+    if (isOnlineGame()) {
+      exchangeMode = false
+      exchangeIndexes = []
+      clearHint()
+      draftPlacements = []
+      draftStartCursor = null
+      selectedTileId = null
+      updateBoardCursor(null)
+      blankPickerTileId = null
+      botStatus = ''
+      validationStatus = ''
+      void commitOnlineState(nextState)
+      return
+    }
+    gameState = nextState
     startLocalHandoff(`${activePlayerName} wymienił(a) płytki.`)
     exchangeMode = false
     exchangeIndexes = []
@@ -1817,6 +2497,7 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'hint') {
+    if (isOnlineGame() && (!isOnlinePlayerTurn() || !onlineRoom?.snapshot.room.hints_enabled)) return
     if (hintProposal) {
       commitProposedMove(hintProposal)
     } else {
@@ -1826,6 +2507,7 @@ appRoot.addEventListener('click', (event) => {
   }
   if (isBotTurn() || botThinking) return
   if (handoffPending) return
+  if (onlineBusy || (isOnlineGame() && !isOnlinePlayerTurn())) return
   if (gameState.status === 'finished') return
   if (exchangeMode) {
     if (button.dataset.rackIndex !== undefined) {
@@ -1879,7 +2561,20 @@ appRoot.addEventListener('click', (event) => {
   }
   if (action === 'pass') {
     const activePlayerName = getCurrentPlayer().name
-    gameState = passTurn(gameState)
+    const nextState = passTurn(gameState)
+    if (isOnlineGame()) {
+      clearHint()
+      draftPlacements = []
+      draftStartCursor = null
+      selectedTileId = null
+      updateBoardCursor(null)
+      blankPickerTileId = null
+      botStatus = ''
+      validationStatus = ''
+      void commitOnlineState(nextState)
+      return
+    }
+    gameState = nextState
     startLocalHandoff(`${activePlayerName} spasował(a).`)
     clearHint()
     draftPlacements = []
