@@ -1,7 +1,27 @@
 import { describe, expect, it } from 'vitest'
-import { createInitialGameState } from './setup.ts'
+import { createInitialGameState, drawStartingPlayerIndex } from './setup.ts'
 
 describe('initial game setup', () => {
+  it('uses the requested starting player and rejects indexes outside the player range', () => {
+    const state = createInitialGameState(
+      ['Ala', 'Ola', 'Ewa'],
+      () => 0.5,
+      { startingPlayerIndex: 2 },
+    )
+
+    expect(state.currentPlayerIndex).toBe(2)
+    expect(state.startingPlayerName).toBe('Ewa')
+    expect(() => createInitialGameState(['Ala', 'Ola'], () => 0.5, { startingPlayerIndex: 2 }))
+      .toThrow(RangeError)
+  })
+
+  it.each([2, 3, 4])('draws the starting player in range for %i players', (playerCount) => {
+    const values = [0, 0.249999, 0.5, 0.749999, 0.999999]
+    const indexes = values.map((value) => drawStartingPlayerIndex(playerCount, () => value))
+
+    expect(indexes.every((index) => Number.isInteger(index) && index >= 0 && index < playerCount))
+      .toBe(true)
+  })
   it.each([2, 3, 4])('deals the correct number of tiles to each of %i players', (playerCount) => {
     const names = Array.from({ length: playerCount }, (_, index) => `Gracz ${index + 1}`)
     const state = createInitialGameState(names, () => 0.5)

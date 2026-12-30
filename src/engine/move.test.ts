@@ -34,6 +34,19 @@ function placeExistingTile(
 }
 
 describe('move analysis', () => {
+  it('keeps a random starting player and rotates subsequent turns in order', () => {
+    const state = createInitialGameState(
+      ['Ala', 'Ola', 'Ewa'],
+      () => 0.5,
+      { startingPlayerIndex: 2 },
+    )
+
+    expect(state.currentPlayerIndex).toBe(2)
+    const nextTurn = passTurn(state)
+    expect(nextTurn.currentPlayerIndex).toBe(0)
+    const thirdTurn = passTurn(nextTurn)
+    expect(thirdTurn.currentPlayerIndex).toBe(1)
+  })
   it('accepts rack index 15 and rejects rack index 16', () => {
     const state = makeState([makeTile('a', 'A')])
     state.players[0].rack[15] = makeTile('b', 'B')

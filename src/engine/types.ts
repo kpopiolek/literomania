@@ -110,6 +110,7 @@ export interface GameState {
   bag: Tile[]
   players: Player[]
   currentPlayerIndex: number
+  startingPlayerName?: string
   turn: number
   status: GameStatus
   consecutivePasses: number

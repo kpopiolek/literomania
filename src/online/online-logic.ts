@@ -1,5 +1,5 @@
 import type { GameState } from '../engine/types.ts'
-import { createInitialGameState } from '../engine/setup.ts'
+import { createInitialGameState, drawStartingPlayerIndex } from '../engine/setup.ts'
 import type { RoomPlayerRecord, RoomStatus } from './types.ts'
 
 export function normalizeRoomCode(code: string): string {
@@ -74,16 +74,25 @@ export function isRoomCommitConflict(result: { ok: boolean; current_version: num
   return !result.ok
 }
 
-export function createOnlineInitialGameState(players: RoomPlayerRecord[]): GameState {
+export function createOnlineInitialGameState(
+  players: RoomPlayerRecord[],
+  rng: () => number = Math.random,
+  startingPlayerIndex = drawStartingPlayerIndex(players.length, rng),
+): GameState {
   if (players.length < 2 || players.length > 4) {
     throw new RangeError('Gra wymaga od 2 do 4 graczy.')
   }
-  const state = createInitialGameState(players.map((player) => player.name))
+  const state = createInitialGameState(
+    players.map((player) => player.name),
+    rng,
+    { startingPlayerIndex },
+  )
   state.players = state.players.map((player, index) => {
     const roomPlayer = players[index]
     if (!roomPlayer) throw new Error('Nie znaleziono gracza dla miejsca w pokoju.')
     return { ...player, id: roomPlayer.user_id, name: roomPlayer.name }
   })
+  state.startingPlayerName = state.players[startingPlayerIndex]?.name
 
   const candidates: Array<{ replace: (tile: GameState['bag'][number]) => void }> = []
   state.bag.forEach((tile, index) => {
@@ -104,7 +113,7 @@ export function createOnlineInitialGameState(players: RoomPlayerRecord[]): GameS
   })
 
   for (let index = candidates.length - 1; index > 0; index -= 1) {
-    const swapIndex = Math.floor(Math.random() * (index + 1))
+    const swapIndex = Math.floor(rng() * (index + 1))
     ;[candidates[index], candidates[swapIndex]] = [candidates[swapIndex]!, candidates[index]!]
   }
   for (let index = 0; index < 2; index += 1) {

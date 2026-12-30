@@ -10,7 +10,7 @@ import { findBotMoveWithoutBlanks } from './bot-safety.ts'
 import { getRackTileLimit, POLISH_ALPHABET } from './engine/config.ts'
 import { analyzeMove, commitMove, exchangeTiles, passTurn } from './engine/move.ts'
 import { shuffleRack, swapRackSlots } from './engine/rack.ts'
-import { createInitialGameState } from './engine/setup.ts'
+import { createInitialGameState, drawStartingPlayerIndex } from './engine/setup.ts'
 import {
   createBoardCursorState,
   resetBoardCursorState,
@@ -173,7 +173,13 @@ function createGameState(mode: GameMode, playerCount = 2): GameState {
   const names = mode === 'solo'
     ? ['Gracz', 'Bot']
     : Array.from({ length: playerCount }, (_, index) => `Gracz ${index + 1}`)
-  return createInitialGameState(names, Math.random, { includeBlanks: mode === 'two-player' })
+  const startingPlayerIndex = mode === 'two-player'
+    ? drawStartingPlayerIndex(playerCount, Math.random)
+    : 0
+  return createInitialGameState(names, Math.random, {
+    includeBlanks: mode === 'two-player',
+    startingPlayerIndex,
+  })
 }
 
 let gameState = restoredSave?.gameState ?? createGameState(gameMode)
@@ -405,6 +411,11 @@ function applyOnlineSnapshot(snapshot: RoomSnapshot): void {
       lastMove = null
       clearHint()
       pendingMoveApproval = null
+    }
+    if (snapshot.room.status === 'playing' && gameState.turn === 1) {
+      const startingName = gameState.startingPlayerName ??
+        gameState.players[gameState.currentPlayerIndex]?.name
+      if (startingName) onlineStatus = `Wylosowano pierwszego gracza: ${startingName}`
     }
   }
   handoffPending = false
@@ -795,8 +806,10 @@ function resetGame(mode: GameMode = gameMode, playerCount = newGamePlayerCount):
   validationStatus = ''
   clearHint()
   gameState = createGameState(gameMode, playerCount)
-  handoffPending = false
-  handoffMessage = ''
+  handoffPending = gameMode === 'two-player' && gameState.status === 'playing'
+  handoffMessage = handoffPending
+    ? `Wylosowano pierwszego gracza: ${gameState.startingPlayerName ?? gameState.players[gameState.currentPlayerIndex]?.name ?? 'Gracz'}`
+    : ''
   lastMove = null
   draftPlacements = []
   draftStartCursor = null
@@ -817,7 +830,9 @@ function resumeGame(save: GameSave): void {
   gameState = save.gameState
   lastMove = save.lastMove
   handoffPending = save.gameMode === 'two-player' && save.gameState.status === 'playing'
-  handoffMessage = 'Partia lokalna została wznowiona.'
+  handoffMessage = handoffPending
+    ? `Ruch gracza: ${save.gameState.players[save.gameState.currentPlayerIndex]?.name ?? 'Gracz'}`
+    : ''
   currentView = 'game'
   botTurnRequestId += 1
   botThinking = false
@@ -1371,6 +1386,9 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
       </div>
 
       <section class="play-panel" aria-label="Stojak i ruch">
+        ${isOnline && gameState.turn === 1
+          ? `<p class="online-status" role="status">${escapeHtml(`Wylosowano pierwszego gracza: ${gameState.startingPlayerName ?? gameState.players[gameState.currentPlayerIndex]?.name ?? 'Gracz'}`)}</p>`
+          : ''}
         ${localHandoff
           ? `<div class="handoff-panel handoff-player-${gameState.currentPlayerIndex + 1}"><p class="handoff-last-move">${escapeHtml(handoffMessage)}</p><strong>Podaj telefon: ${escapeHtml(player.name)}</strong><button type="button" class="button button-primary" data-action="show-rack">Pokaż litery</button></div>`
           : `<div class="rack-grid${gameState.players.length <= 2 ? ' rack-grid-double' : ''}" aria-label="Stojak gracza ${escapeHtml(player.name)}">${renderRack()}</div>`}
@@ -1412,7 +1430,8 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           <section class="instructions-section">
             <h3>Zasady gry</h3>
             <p><strong>Cel gry</strong> – układanie na planszy 15×15 powiązanych ze sobą polskich słów z płytek na stojaku i zdobycie większej liczby punktów niż przeciwnik (bot lub drugi gracz).</p>
-            <p><strong>Stojak</strong> – gracze mają 14 płytek przy 2 graczach i 7 płytek przy 3–4 graczach. Gra lokalna zawiera dwa blanki; Solo vs Bot nie zawiera blanków.</p>
+            <p><strong>Stojak i blanki</strong> – gracze mają 14 płytek przy 2 graczach i 7 płytek przy 3–4 graczach. W woreczku są 2 blanki; po położeniu na planszy wybiera się jedną z 32 polskich liter, a blank wciąż ma 0 punktów. Solo vs Bot nie zawiera blanków.</p>
+            <p><strong>Początek gry</strong> – w lokalnej grze PvP 2–4 graczy oraz w pokoju online host losuje gracza rozpoczynającego. W trybie Solo vs Bot rozpoczyna Gracz.</p>
             <p><strong>Pierwszy ruch</strong> – pierwsze słowo musi składać się z co najmniej dwóch liter, leżeć poziomo lub pionowo i przechodzić przez środkowe pole planszy.</p>
           </section>
 
@@ -1439,12 +1458,12 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
 
           <section class="instructions-section">
             <h3>Słownik i pasowanie</h3>
-            <p>Gra sprawdza słowa po kliknięciu <strong>Zagraj</strong>. Słowa spoza słownika wymagają ręcznego potwierdzenia, a w trybie lokalnym także akceptacji kolejnego gracza. Jeżeli ruch zostanie odrzucony, możesz go poprawić lub cofnąć bez utraty kolejki. Możesz też kliknąć <strong>Wymień</strong>, zaznaczyć do wymiany maksymalnie tyle płytek, ile wynosi mniejsza z liczby płytek w woreczku i na stojaku, a następnie potwierdzić. Wymiana kończy turę; nie można jej wykonać, gdy woreczek jest pusty lub płytki są już wyłożone na planszy.</p>
+            <p>Po kliknięciu <strong>Zagraj</strong> gra sprawdza ułożone słowa w aktualnym słowniku. Słowa spoza słownika wymagają ręcznego potwierdzenia, a w trybie lokalnym także akceptacji kolejnego gracza. W trybie online ruch jest sprawdzany po stronie gry; nie ma anonimowego głosowania nad słowami. Odrzucony ruch można poprawić lub cofnąć bez utraty kolejki. Możesz też kliknąć <strong>Wymień</strong>, zaznaczyć do wymiany maksymalnie tyle płytek, ile wynosi mniejsza z liczby płytek w woreczku i na stojaku, a następnie potwierdzić. Wymiana kończy turę; nie można jej wykonać, gdy woreczek jest pusty lub płytki są już wyłożone na planszy.</p>
           </section>
 
           <section class="instructions-section">
             <h3>Koniec gry</h3>
-            <p>Partia kończy się, gdy woreczek jest pusty i jeden z graczy wykorzysta wszystkie swoje płytki, albo gdy wszyscy gracze wykonają po dwie kolejne tury bez punktów. Przy zejściu do zera pozostałe płytki są odejmowane przeciwnikom i przekazywane graczowi kończącemu.</p>
+            <p>Partia natychmiast kończy się, gdy woreczek jest pusty i jeden z graczy wyłożył wszystkie swoje płytki, albo po limitie kolejnych tur bez punktów: każdy gracz wykonuje dwie takie tury z rzędu. Na koniec każdy traci punkty za wartość pozostałych mu płytek; blank bez przypisanej wartości nie odejmuje punktów. Jeśli gracz zakończył przez wyłożenie wszystkich płytek, otrzymuje dodatkowo średnią punktów pozostałych u rywali, zaokrągloną matematycznie do liczby całkowitej: <strong>Math.round(suma pozostałych punktów rywali / (liczba graczy - 1))</strong>. Przy zakończeniu turami bez punktów bonus za wyjście nie jest przyznawany.</p>
           </section>
 
           <section class="instructions-section">
@@ -1455,7 +1474,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
               <li><strong>Cofnij</strong> – zwraca płytki z bieżącej tury na stojak i przywraca kursor na pole startowe.</li>
               <li><strong>Mieszaj</strong> – miesza kolejność płytek na stojaku.</li>
               <li><strong>Wymień</strong> – wybierz płytki do wymiany z woreczkiem i potwierdź; wymiana kończy turę.</li>
-              <li><strong>Podpowiedź</strong> – pierwsze kliknięcie pokazuje proponowane słowo na planszy i zmienia przycisk w <strong>Zatwierdź</strong>. Drugie kliknięcie od razu układa i zatwierdza ten ruch.</li>
+              <li><strong>Podpowiedź w PvP</strong> – w pokojach online jest opcją domyślnie wyłączoną i może ją włączyć host. Podpowiedzi działają bez uwzględniania blanków: pierwsze kliknięcie pokazuje proponowane słowo na planszy i zmienia przycisk w <strong>Zatwierdź</strong>, a drugie układa i zatwierdza ruch.</li>
             </ul>
           </section>
         </div>

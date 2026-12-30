@@ -77,6 +77,22 @@ describe('online turn and optimistic locking helpers', () => {
 })
 
 describe('online initial game state', () => {
+  it('stores the selected starting player and keeps room seat order', () => {
+    const players = Array.from({ length: 4 }, (_, seat_index) => ({
+      id: `row-${seat_index}`,
+      room_id: 'room',
+      user_id: `user-${seat_index}`,
+      name: `Gracz ${seat_index + 1}`,
+      seat_index,
+      joined_at: '',
+    }))
+
+    const state = createOnlineInitialGameState(players, () => 0.5, 3)
+
+    expect(state.currentPlayerIndex).toBe(3)
+    expect(state.startingPlayerName).toBe('Gracz 4')
+  })
+
   it('uses the room seats, the rack size for the player count, and exactly two blanks', () => {
     const players = Array.from({ length: 3 }, (_, seat_index) => ({
       id: `row-${seat_index}`,
