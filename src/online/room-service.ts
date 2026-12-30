@@ -80,11 +80,34 @@ export async function leaveRoom(roomId: string): Promise<void> {
   if (error) throw error
 }
 
+export async function closeRoom(roomId: string): Promise<void> {
+  await ensureAnonymousSession()
+  const { error } = await getSupabaseClient().rpc<
+    'close_room',
+    Database['public']['Functions']['close_room']['Args']
+  >('close_room', { p_room_id: roomId })
+  if (error) throw error
+}
+
+export async function expireRoomIfInactive(
+  roomId: string,
+): Promise<{ expired: boolean; status: string; current_version: number }> {
+  await ensureAnonymousSession()
+  const { data: rows, error } = await getSupabaseClient().rpc<
+    'expire_room_if_inactive',
+    Database['public']['Functions']['expire_room_if_inactive']['Args']
+  >('expire_room_if_inactive', { p_room_id: roomId })
+  if (error) throw error
+  const result = rows[0]
+  if (!result) throw new Error('Baza nie zwróciła wyniku sprawdzenia bezczynności pokoju.')
+  return result
+}
+
 export async function commitRoomState(
   roomId: string,
   expectedVersion: number,
   newState: GameState,
-  newStatus: Exclude<RoomStatus, 'lobby'>,
+  newStatus: 'playing' | 'finished',
 ): Promise<{ ok: boolean; current_version: number }> {
   await ensureAnonymousSession()
   const { data: rows, error } = await getSupabaseClient().rpc<

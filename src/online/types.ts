@@ -1,6 +1,6 @@
 import type { GameState } from '../engine/types.ts'
 
-export type RoomStatus = 'lobby' | 'playing' | 'finished'
+export type RoomStatus = 'lobby' | 'playing' | 'finished' | 'closed' | 'expired'
 
 export type RoomRecord = {
   id: string
@@ -73,9 +73,17 @@ export interface Database {
           p_room_id: string
           p_expected_version: number
           p_new_state: GameState
-          p_new_status: Exclude<RoomStatus, 'lobby'>
+          p_new_status: 'playing' | 'finished'
         }
         Returns: Array<{ ok: boolean; current_version: number }>
+      }
+      close_room: {
+        Args: { p_room_id: string }
+        Returns: undefined
+      }
+      expire_room_if_inactive: {
+        Args: { p_room_id: string }
+        Returns: Array<{ expired: boolean; status: string; current_version: number }>
       }
     }
     Enums: { [_ in never]: never }

@@ -1,6 +1,6 @@
 import type { GameState } from '../engine/types.ts'
 import { createInitialGameState } from '../engine/setup.ts'
-import type { RoomPlayerRecord } from './types.ts'
+import type { RoomPlayerRecord, RoomStatus } from './types.ts'
 
 export function normalizeRoomCode(code: string): string {
   return code.replace(/[\s-]/g, '')
@@ -19,6 +19,9 @@ const rpcErrorMessages: Record<string, string> = {
   INVALID_CODE: 'Kod pokoju musi składać się z 6 cyfr.',
   ROOM_NOT_FOUND: 'Nie znaleziono pokoju o podanym kodzie.',
   ROOM_FULL: 'W pokoju nie ma już wolnych miejsc.',
+  ROOM_CLOSED: 'Host zamknął pokój.',
+  ROOM_EXPIRED: 'Pokój został zamknięty z powodu braku aktywności.',
+  ROOM_ALREADY_FINISHED: 'Partia w tym pokoju jest już zakończona.',
   GAME_ALREADY_STARTED: 'Gra w tym pokoju już się rozpoczęła.',
   INVALID_NAME: 'Podaj nick zawierający od 1 do 20 znaków.',
   MIN_TWO_PLAYERS: 'Do rozpoczęcia gry potrzeba co najmniej 2 graczy.',
@@ -40,8 +43,27 @@ export function mapRoomRpcError(error: unknown): string {
       ]
       .filter((part): part is string => typeof part === 'string')
       .join(' ')
-  const code = text.match(/\b(?:INVALID_CODE|ROOM_NOT_FOUND|ROOM_FULL|GAME_ALREADY_STARTED|INVALID_NAME|MIN_TWO_PLAYERS|TOO_MANY_PLAYERS_JOINED|ONLY_HOST)\b/)?.[0]
+  const code = text.match(/\b(?:INVALID_CODE|ROOM_NOT_FOUND|ROOM_FULL|ROOM_CLOSED|ROOM_EXPIRED|ROOM_ALREADY_FINISHED|GAME_ALREADY_STARTED|INVALID_NAME|MIN_TWO_PLAYERS|TOO_MANY_PLAYERS_JOINED|ONLY_HOST)\b/)?.[0]
   return code ? rpcErrorMessages[code] ?? 'Nie udało się wykonać operacji na pokoju.' : text || 'Wystąpił nieznany błąd pokoju.'
+}
+
+export function getRoomExpirationDelay(
+  status: RoomStatus,
+  updatedAt: string,
+  now = Date.now(),
+): number | null {
+  const inactivityLimit = status === 'lobby'
+    ? 30 * 60 * 1000
+    : status === 'playing'
+      ? 3 * 60 * 60 * 1000
+      : null
+  if (inactivityLimit === null) return null
+
+  const updatedAtTime = Date.parse(updatedAt)
+  if (!Number.isFinite(updatedAtTime)) {
+    throw new RangeError('Nieprawidłowa data ostatniej aktualizacji pokoju.')
+  }
+  return Math.max(0, inactivityLimit - (now - updatedAtTime))
 }
 
 export function isMyTurn(state: GameState, mySeatIndex: number): boolean {

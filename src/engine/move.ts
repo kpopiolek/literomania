@@ -293,12 +293,22 @@ function getRackPoints(player: Player): number {
 
 function settleRackPoints(players: Player[], finishingPlayerId?: string): Player[] {
   const rackPoints = players.map(getRackPoints)
-  const pointsToTransfer = rackPoints.reduce((total, points) => total + points, 0)
+  const finishingPlayerIndex = finishingPlayerId
+    ? players.findIndex((player) => player.id === finishingPlayerId)
+    : -1
+  const finishingBonus = finishingPlayerIndex < 0
+    ? 0
+    : Math.round(
+        rackPoints.reduce(
+          (total, points, index) => total + (index === finishingPlayerIndex ? 0 : points),
+          0,
+        ) / (players.length - 1),
+      )
 
   return players.map((player, index) => ({
     ...player,
     score: player.score - (rackPoints[index] ?? 0) +
-      (player.id === finishingPlayerId ? pointsToTransfer : 0),
+      (index === finishingPlayerIndex ? finishingBonus : 0),
   }))
 }
 
@@ -334,7 +344,7 @@ export function commitMove(state: GameState, proposal: MoveProposal): GameState 
     refilledRack.every((tile) => tile === null)
   const shouldFinish = wentOut || scorelessTurns >= state.players.length * 2
   const players = shouldFinish
-    ? settleRackPoints(playersAfterMove, currentPlayer.id)
+    ? settleRackPoints(playersAfterMove, wentOut ? currentPlayer.id : undefined)
     : playersAfterMove
   const historyEntry: HistoryEntry = {
     kind: 'move',

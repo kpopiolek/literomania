@@ -22,6 +22,7 @@ import { removeDraftPlacement, type DraftPlacement } from './draft-placement.ts'
 import {
   createOnlineInitialGameState,
   formatRoomCode,
+  getRoomExpirationDelay,
   isMyTurn,
   isRoomCommitConflict,
   isValidRoomCode,
@@ -29,7 +30,9 @@ import {
 } from './online/online-logic.ts'
 import {
   commitRoomState,
+  closeRoom,
   createRoom,
+  expireRoomIfInactive,
   fetchRoomSnapshot,
   joinRoom,
   leaveRoom,
@@ -162,7 +165,10 @@ let onlineStatus = ''
 let onlineBusy = false
 let handoffPending = false
 let handoffMessage = ''
-let currentView: 'lobby' | 'game' | 'room-lobby' = 'lobby'
+let currentView: 'lobby' | 'game' | 'room-lobby' | 'room-ended' = 'lobby'
+let roomExpiryTimer: ReturnType<typeof setTimeout> | null = null
+let roomExpiryInFlightId: string | null = null
+let roomExpiryRetryAt = 0
 function createGameState(mode: GameMode, playerCount = 2): GameState {
   const names = mode === 'solo'
     ? ['Gracz', 'Bot']
@@ -264,22 +270,80 @@ async function copyCurrentRoomCode(): Promise<void> {
 }
 
 function isOnlineGame(): boolean {
-  return onlineRoom !== null && onlineRoom.snapshot.room.status !== 'lobby'
+  return onlineRoom !== null &&
+    (onlineRoom.snapshot.room.status === 'playing' ||
+      onlineRoom.snapshot.room.status === 'finished')
 }
 
 function isOnlinePlayerTurn(): boolean {
-  return Boolean(onlineRoom && isMyTurn(gameState, onlineRoom.seatIndex))
+  return Boolean(
+    onlineRoom?.snapshot.room.status === 'playing' &&
+    isMyTurn(gameState, onlineRoom.seatIndex),
+  )
+}
+
+function clearRoomExpiryTimer(): void {
+  if (roomExpiryTimer !== null) clearTimeout(roomExpiryTimer)
+  roomExpiryTimer = null
+}
+
+async function triggerRoomExpiry(roomId: string): Promise<void> {
+  if (
+    !onlineRoom ||
+    onlineRoom.roomId !== roomId ||
+    (onlineRoom.snapshot.room.status !== 'lobby' &&
+      onlineRoom.snapshot.room.status !== 'playing') ||
+    roomExpiryInFlightId === roomId
+  ) {
+    return
+  }
+
+  roomExpiryInFlightId = roomId
+  try {
+    const result = await expireRoomIfInactive(roomId)
+    if (onlineRoom?.roomId !== roomId) return
+    roomExpiryRetryAt = result.expired ? 0 : Date.now() + 60_000
+    await refreshOnlineSnapshot()
+  } catch (error) {
+    if (onlineRoom?.roomId === roomId) {
+      onlineError = mapRoomRpcError(error)
+      roomExpiryRetryAt = Date.now() + 60_000
+      scheduleRoomExpiry(roomId, onlineRoom.snapshot)
+      render()
+    }
+  } finally {
+    if (roomExpiryInFlightId === roomId) roomExpiryInFlightId = null
+  }
+}
+
+function scheduleRoomExpiry(roomId: string, snapshot: RoomSnapshot): void {
+  clearRoomExpiryTimer()
+  const delay = getRoomExpirationDelay(
+    snapshot.room.status,
+    snapshot.room.updated_at,
+  )
+  if (delay === null) return
+
+  const wait = Math.max(delay, roomExpiryRetryAt - Date.now(), 0)
+  if (wait === 0) {
+    void triggerRoomExpiry(roomId)
+    return
+  }
+  roomExpiryTimer = setTimeout(() => {
+    roomExpiryTimer = null
+    void triggerRoomExpiry(roomId)
+  }, wait)
 }
 
 function applyOnlineSnapshot(snapshot: RoomSnapshot): void {
-  if (!onlineRoom || snapshot.room.version < onlineRoom.version) return
-  const myPlayerIndex = snapshot.players.findIndex((player) => player.user_id === onlineRoom?.userId)
-  const myPlayer = snapshot.players[myPlayerIndex]
-  if (!myPlayer || myPlayerIndex < 0) {
-    onlineError = 'Twoje konto nie jest już członkiem tego pokoju.'
-    render()
+  clearRoomExpiryTimer()
+  if (!onlineRoom) return
+  if (snapshot.room.version < onlineRoom.version) {
+    scheduleRoomExpiry(onlineRoom.roomId, onlineRoom.snapshot)
     return
   }
+  const myPlayerIndex = snapshot.players.findIndex((player) => player.user_id === onlineRoom?.userId)
+  const myPlayer = snapshot.players[myPlayerIndex]
   const gamePlayerIndex = snapshot.room.state?.players.findIndex(
     (player) => player.id === onlineRoom?.userId,
   ) ?? -1
@@ -293,6 +357,36 @@ function applyOnlineSnapshot(snapshot: RoomSnapshot): void {
   }
   privateMaxPlayers = snapshot.room.max_players
   privateHintsEnabled = snapshot.room.hints_enabled
+
+  if (snapshot.room.status === 'closed' || snapshot.room.status === 'expired') {
+    saveOnlineRoomInfo(null)
+    onlineRoom.unsubscribe()
+    roomExpiryRetryAt = 0
+    draftPlacements = []
+    draftStartCursor = null
+    selectedTileId = null
+    exchangeMode = false
+    exchangeIndexes = []
+    pendingMoveApproval = null
+    blankPickerTileId = null
+    handoffPending = false
+    pointerInteraction = null
+    pinchInteraction = null
+    boardPointers.clear()
+    clearPointerInteraction()
+    clearHint()
+    currentView = 'room-ended'
+    onlineError = ''
+    onlineStatus = ''
+    render()
+    return
+  }
+
+  if (!myPlayer || myPlayerIndex < 0) {
+    onlineError = 'Twoje konto nie jest już członkiem tego pokoju.'
+    render()
+    return
+  }
   onlineError = ''
   if (snapshot.room.state) {
     gameState = snapshot.room.state
@@ -315,16 +409,21 @@ function applyOnlineSnapshot(snapshot: RoomSnapshot): void {
   }
   handoffPending = false
   currentView = snapshot.room.status === 'lobby' ? 'room-lobby' : 'game'
+  scheduleRoomExpiry(onlineRoom.roomId, snapshot)
   render()
 }
 
 async function refreshOnlineSnapshot(): Promise<void> {
   if (!onlineRoom) return
+  const roomId = onlineRoom.roomId
   try {
-    applyOnlineSnapshot(await fetchRoomSnapshot(onlineRoom.roomId))
+    const snapshot = await fetchRoomSnapshot(roomId)
+    if (onlineRoom?.roomId === roomId) applyOnlineSnapshot(snapshot)
   } catch (error) {
-    onlineError = mapRoomRpcError(error)
-    render()
+    if (onlineRoom?.roomId === roomId) {
+      onlineError = mapRoomRpcError(error)
+      render()
+    }
   }
 }
 
@@ -337,12 +436,17 @@ async function connectToOnlineRoom(info: StoredOnlineRoom): Promise<void> {
     const userId = await ensureAnonymousSession()
     const snapshot = await fetchRoomSnapshot(info.roomId)
     const playerIndex = snapshot.players.findIndex(({ user_id }) => user_id === userId)
-    if (playerIndex < 0) throw new Error('Twoje konto nie jest członkiem tego pokoju.')
+    const isTerminalRoom = snapshot.room.status === 'closed' || snapshot.room.status === 'expired'
+    if (playerIndex < 0 && !isTerminalRoom) {
+      throw new Error('Twoje konto nie jest członkiem tego pokoju.')
+    }
     const gamePlayerIndex = snapshot.room.state?.players.findIndex(({ id }) => id === userId) ?? -1
     botTurnRequestId += 1
     botThinking = false
     botStatus = ''
     onlineRoom?.unsubscribe()
+    clearRoomExpiryTimer()
+    roomExpiryRetryAt = 0
     draftPlacements = []
     draftStartCursor = null
     selectedTileId = null
@@ -362,14 +466,16 @@ async function connectToOnlineRoom(info: StoredOnlineRoom): Promise<void> {
     saveOnlineRoomInfo({ roomId: info.roomId, code: snapshot.room.code })
     currentView = snapshot.room.status === 'lobby' ? 'room-lobby' : 'game'
     applyOnlineSnapshot(snapshot)
-    onlineRoom.unsubscribe = subscribeToRoom(
-      info.roomId,
-      applyOnlineSnapshot,
-      (error) => {
-        onlineError = mapRoomRpcError(error)
-        render()
-      },
-    )
+    if (!isTerminalRoom) {
+      onlineRoom.unsubscribe = subscribeToRoom(
+        info.roomId,
+        applyOnlineSnapshot,
+        (error) => {
+          onlineError = mapRoomRpcError(error)
+          render()
+        },
+      )
+    }
   } catch (error) {
     onlineError = mapRoomRpcError(error)
     render()
@@ -443,7 +549,12 @@ async function joinPrivateRoom(): Promise<void> {
 }
 
 async function commitOnlineState(nextState: GameState): Promise<void> {
-  if (!onlineRoom || !isOnlinePlayerTurn() || onlineBusy) return
+  if (
+    !onlineRoom ||
+    onlineRoom.snapshot.room.status !== 'playing' ||
+    !isOnlinePlayerTurn() ||
+    onlineBusy
+  ) return
   const roomId = onlineRoom.roomId
   const expectedVersion = onlineRoom.version
   const nextStatus = nextState.status === 'finished' ? 'finished' : 'playing'
@@ -465,17 +576,7 @@ async function commitOnlineState(nextState: GameState): Promise<void> {
       if (onlineRoom.version > result.current_version) {
         await refreshOnlineSnapshot()
       } else {
-        onlineRoom.version = result.current_version
-        onlineRoom.snapshot = {
-          ...onlineRoom.snapshot,
-          room: {
-            ...onlineRoom.snapshot.room,
-            state: nextState,
-            status: nextStatus,
-            version: result.current_version,
-          },
-        }
-        gameState = nextState
+        await refreshOnlineSnapshot()
       }
     }
   } catch (error) {
@@ -490,7 +591,12 @@ async function commitOnlineState(nextState: GameState): Promise<void> {
 }
 
 async function startOnlineGame(): Promise<void> {
-  if (!onlineRoom || onlineBusy || onlineRoom.snapshot.room.host_id !== onlineRoom.userId) return
+  if (
+    !onlineRoom ||
+    onlineRoom.snapshot.room.status !== 'lobby' ||
+    onlineBusy ||
+    onlineRoom.snapshot.room.host_id !== onlineRoom.userId
+  ) return
   if (onlineRoom.snapshot.players.length < 2) {
     onlineError = 'Do rozpoczęcia gry potrzeba co najmniej 2 graczy.'
     render()
@@ -511,22 +617,7 @@ async function startOnlineGame(): Promise<void> {
       onlineError = 'Ustawienia pokoju zmieniły się. Odświeżono poczekalnię.'
       return
     }
-    if (onlineRoom.version > result.current_version) {
-      await refreshOnlineSnapshot()
-    } else {
-      onlineRoom.version = result.current_version
-      onlineRoom.snapshot = {
-        ...onlineRoom.snapshot,
-        room: {
-          ...onlineRoom.snapshot.room,
-          state: initialState,
-          status: 'playing',
-          version: result.current_version,
-        },
-      }
-      gameState = initialState
-      currentView = 'game'
-    }
+    await refreshOnlineSnapshot()
     onlineError = ''
   } catch (error) {
     const message = mapRoomRpcError(error)
@@ -539,7 +630,12 @@ async function startOnlineGame(): Promise<void> {
 }
 
 async function saveOnlineSettings(): Promise<void> {
-  if (!onlineRoom || onlineBusy || onlineRoom.snapshot.room.host_id !== onlineRoom.userId) return
+  if (
+    !onlineRoom ||
+    onlineRoom.snapshot.room.status !== 'lobby' ||
+    onlineBusy ||
+    onlineRoom.snapshot.room.host_id !== onlineRoom.userId
+  ) return
   onlineBusy = true
   onlineError = ''
   try {
@@ -556,6 +652,34 @@ async function saveOnlineSettings(): Promise<void> {
   }
 }
 
+async function closeOnlineRoom(): Promise<void> {
+  if (
+    !onlineRoom ||
+    (onlineRoom.snapshot.room.status !== 'lobby' &&
+      onlineRoom.snapshot.room.status !== 'playing') ||
+    onlineRoom.snapshot.room.host_id !== onlineRoom.userId ||
+    onlineBusy
+  ) return
+
+  if (
+    onlineRoom.snapshot.room.status === 'playing' &&
+    !window.confirm('Zamknąć pokój i zakończyć trwającą partię?')
+  ) return
+
+  onlineBusy = true
+  onlineError = ''
+  render()
+  try {
+    await closeRoom(onlineRoom.roomId)
+    await refreshOnlineSnapshot()
+  } catch (error) {
+    onlineError = mapRoomRpcError(error)
+  } finally {
+    onlineBusy = false
+    render()
+  }
+}
+
 async function exitOnlineRoom(): Promise<void> {
   if (!onlineRoom || onlineBusy) return
   onlineBusy = true
@@ -564,6 +688,8 @@ async function exitOnlineRoom(): Promise<void> {
   try {
     await leaveRoom(onlineRoom.roomId)
     onlineRoom.unsubscribe()
+    clearRoomExpiryTimer()
+    roomExpiryRetryAt = 0
     onlineRoom = null
     saveOnlineRoomInfo(null)
     currentView = 'lobby'
@@ -881,6 +1007,12 @@ function renderPreview(analysis: MoveAnalysisResult | null): string {
 function renderGameOver(): string {
   if (gameState.status !== 'finished') return ''
 
+  const lastEntry = gameState.history.at(-1)
+  const finishingPlayer = lastEntry?.kind === 'move'
+    ? gameState.players.find((player) => player.id === lastEntry.playerId)
+    : null
+  const endedByGoingOut = gameState.bag.length === 0 &&
+    finishingPlayer?.rack.every((tile) => tile === null) === true
   const winners = gameState.players
     .filter((player) => gameState.winnerIds.includes(player.id))
     .map((player) => player.name)
@@ -890,7 +1022,10 @@ function renderGameOver(): string {
       ? `Remis: ${winners.join(', ')}`
       : 'Partia zakończona.'
 
-  return `<section class="game-over" role="status"><span class="game-over-kicker">Koniec partii</span><strong>${escapeHtml(message)}</strong></section>`
+  const settlement = endedByGoingOut
+    ? 'Pozostałe punkty płytek odjęto graczom, a gracz kończący otrzymał zaokrągloną średnią punktów rywali.'
+    : 'Pozostałe punkty płytek odjęto od wyników; bonusu za zakończenie nie przyznano.'
+  return `<section class="game-over" role="status"><span class="game-over-kicker">Koniec partii</span><strong>${escapeHtml(message)}</strong><span>${escapeHtml(settlement)}</span></section>`
 }
 
 function isDarkTheme(): boolean {
@@ -1109,8 +1244,36 @@ function renderRoomLobby(): void {
       ${onlineStatus ? `<p class="online-status" role="status">${escapeHtml(onlineStatus)}</p>` : ''}
       <div class="room-lobby-actions">
         ${isHost ? `<button type="button" class="button button-primary" data-action="start-online-game" ${players.length < 2 || onlineBusy ? 'disabled' : ''}>Rozpocznij grę</button>` : '<p class="preview-hint">Oczekiwanie na rozpoczęcie gry przez hosta…</p>'}
+        ${isHost ? `<button type="button" class="button" data-action="close-online-room" ${onlineBusy ? 'disabled' : ''}>Zamknij pokój</button>` : ''}
         <button type="button" class="button" data-action="leave-online-room" ${onlineBusy ? 'disabled' : ''}>Wyjdź z pokoju</button>
       </div>
+    </main>
+  `
+}
+
+function renderEndedOnlineRoom(): void {
+  if (!onlineRoom) {
+    currentView = 'lobby'
+    renderLobby()
+    return
+  }
+  const message = onlineRoom.snapshot.room.status === 'closed'
+    ? 'Host zamknął pokój.'
+    : 'Pokój został zamknięty z powodu braku aktywności.'
+  appRoot.classList.add('lobby-app')
+  applyTheme()
+  appRoot.innerHTML = `
+    <header class="lobby-header">
+      <div>
+        <p class="lobby-eyebrow">Pokój prywatny</p>
+        <h1>Pokój zamknięty</h1>
+      </div>
+    </header>
+    <main class="lobby-content">
+      <section class="lobby-section" role="status">
+        <p>${message}</p>
+        <button type="button" class="button button-primary" data-action="show-lobby">Wróć do ekranu startowego</button>
+      </section>
     </main>
   `
 }
@@ -1118,6 +1281,10 @@ function renderRoomLobby(): void {
 function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   if (currentView === 'room-lobby') {
     renderRoomLobby()
+    return
+  }
+  if (currentView === 'room-ended') {
+    renderEndedOnlineRoom()
     return
   }
   if (currentView === 'lobby') {
@@ -1154,6 +1321,9 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           <button type="button" class="button button-help" data-action="help" aria-label="Instrukcja" title="Instrukcja">?</button>
           <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
           <button type="button" class="button button-new" data-action="new-game">Nowa gra</button>
+          ${isOnline && onlineRoom?.snapshot.room.status === 'playing' && onlineRoom.snapshot.room.host_id === onlineRoom.userId
+            ? `<button type="button" class="button" data-action="close-online-room" ${onlineBusy ? 'disabled' : ''}>Zamknij pokój</button>`
+            : ''}
           ${!isOnline ? `<select class="button button-mode" data-action="game-mode" aria-label="Tryb gry" ${hasGameProgress() ? 'disabled' : ''}>
             <option value="two-player"${gameMode === 'two-player' ? ' selected' : ''}>Lokalna</option>
             <option value="solo"${gameMode === 'solo' ? ' selected' : ''}>Solo vs Bot</option>
@@ -2151,6 +2321,7 @@ document.addEventListener('keydown', (event) => {
     return
   }
   if (event.defaultPrevented) return
+  if (currentView !== 'game') return
   if (exchangeMode) return
   if (event.key === 'Backspace') {
     if (undoAutoPlacement()) event.preventDefault()
@@ -2309,6 +2480,8 @@ appRoot.addEventListener('click', (event) => {
   const action = button.dataset.action
   if (action === 'open-new-game' || action === 'new-game') {
     onlineRoom?.unsubscribe()
+    clearRoomExpiryTimer()
+    roomExpiryRetryAt = 0
     onlineRoom = null
     newGameMode = gameMode
     newGameDifficulty = botDifficulty
@@ -2376,6 +2549,8 @@ appRoot.addEventListener('click', (event) => {
   }
   if (action === 'show-lobby') {
     onlineRoom?.unsubscribe()
+    clearRoomExpiryTimer()
+    roomExpiryRetryAt = 0
     onlineRoom = null
     currentView = 'lobby'
     render()
@@ -2391,6 +2566,10 @@ appRoot.addEventListener('click', (event) => {
   }
   if (action === 'start-online-game') {
     void startOnlineGame()
+    return
+  }
+  if (action === 'close-online-room') {
+    void closeOnlineRoom()
     return
   }
   if (action === 'leave-online-room') {

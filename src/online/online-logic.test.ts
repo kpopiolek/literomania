@@ -3,6 +3,7 @@ import { createInitialGameState } from '../engine/setup.ts'
 import {
   createOnlineInitialGameState,
   formatRoomCode,
+  getRoomExpirationDelay,
   isMyTurn,
   isRoomCommitConflict,
   isValidRoomCode,
@@ -38,6 +39,30 @@ describe('room RPC errors', () => {
     expect(mapRoomRpcError(new Error('P0001: ROOM_FULL'))).toContain('wolnych miejsc')
     expect(mapRoomRpcError({ message: 'ROOM_NOT_FOUND' })).toContain('Nie znaleziono pokoju')
     expect(mapRoomRpcError(new Error('network unavailable'))).toBe('network unavailable')
+  })
+
+  it('maps terminal room codes to distinct Polish messages', () => {
+    expect(mapRoomRpcError({ message: 'ROOM_CLOSED' })).toBe('Host zamknął pokój.')
+    expect(mapRoomRpcError({ message: 'ROOM_EXPIRED' })).toContain('braku aktywności')
+    expect(mapRoomRpcError({ message: 'ROOM_ALREADY_FINISHED' })).toContain('już zakończona')
+  })
+})
+
+describe('room inactivity expiration', () => {
+  const now = Date.parse('2026-12-30T10:00:00.000Z')
+
+  it('uses 30 minutes for lobby rooms and 3 hours for playing rooms', () => {
+    expect(getRoomExpirationDelay('lobby', '2026-12-30T09:40:00.000Z', now))
+      .toBe(10 * 60 * 1000)
+    expect(getRoomExpirationDelay('playing', '2026-12-30T08:30:00.000Z', now))
+      .toBe(90 * 60 * 1000)
+  })
+
+  it('returns zero for overdue rooms and no timer for terminal statuses', () => {
+    expect(getRoomExpirationDelay('lobby', '2026-12-30T09:00:00.000Z', now)).toBe(0)
+    expect(getRoomExpirationDelay('finished', 'invalid', now)).toBeNull()
+    expect(getRoomExpirationDelay('closed', 'invalid', now)).toBeNull()
+    expect(getRoomExpirationDelay('expired', 'invalid', now)).toBeNull()
   })
 })
 

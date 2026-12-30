@@ -494,18 +494,26 @@ describe('move analysis', () => {
     expect(state.winnerIds).toEqual(state.players.map((player) => player.id))
   })
 
-  it('deducts remaining rack points and transfers them to the player who goes out', () => {
-    const state = createInitialGameState(['Ala', 'Ola', 'Ewa'])
-    const racks = state.players.map(() => createEmptyRack())
-    racks[0][0] = makeTile('finish', 'A')
-    racks[1][0] = makeTile('left-1', 'B', 2)
-    racks[2][0] = makeTile('left-2', 'C', 3)
+  it.each([
+    { playerCount: 2, rackPoints: [5], bonus: 5 },
+    { playerCount: 3, rackPoints: [2, 3], bonus: 3 },
+    { playerCount: 4, rackPoints: [2, 3, 4], bonus: 3 },
+  ])('deducts racks and awards the rounded rival average in a $playerCount-player game', ({
+    playerCount,
+    rackPoints,
+    bonus,
+  }) => {
+    const state = createInitialGameState(
+      Array.from({ length: playerCount }, (_, index) => `Gracz ${index + 1}`),
+    )
     state.players.forEach((player, index) => {
-      player.rack = racks[index]!
+      const rack = createEmptyRack()
+      if (index === 0) rack[0] = makeTile('finish', 'A')
+      else rack[0] = makeTile(`left-${index}`, 'C', rackPoints[index - 1]!)
+      if (playerCount === 4 && index === 3) rack[1] = makeBlank('left-blank')
+      player.rack = rack
+      player.score = 10 + index * 10
     })
-    state.players[0].score = 10
-    state.players[1].score = 15
-    state.players[2].score = 5
     state.bag = []
     placeExistingTile(state, 7, 7, makeTile('board', 'B'))
 
@@ -516,8 +524,10 @@ describe('move analysis', () => {
     const nextState = commitMove(state, result.proposal)
 
     expect(nextState.status).toBe('finished')
-    expect(nextState.players.map((player) => player.score)).toEqual([17, 13, 2])
-    expect(nextState.winnerIds).toEqual(['player-1'])
+    expect(nextState.players[0]?.score).toBe(10 + result.proposal.totalScore + bonus)
+    expect(nextState.players.slice(1).map((player) => player.score)).toEqual(
+      rackPoints.map((points, index) => 10 + (index + 1) * 10 - points),
+    )
   })
 
   it('deducts each rack after four-player scoreless rounds and retains tied winners', () => {
