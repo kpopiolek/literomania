@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createEmptyRack } from '../engine/config.ts'
 import { createInitialGameState } from '../engine/setup.ts'
 import {
   createOnlineInitialGameState,
@@ -9,6 +10,7 @@ import {
   isValidRoomCode,
   mapRoomRpcError,
   normalizeRoomCode,
+  preserveRackOrder,
 } from './online-logic.ts'
 
 describe('room code helpers', () => {
@@ -73,6 +75,58 @@ describe('online turn and optimistic locking helpers', () => {
     expect(isMyTurn(state, 1)).toBe(false)
     expect(isRoomCommitConflict({ ok: false, current_version: 4 })).toBe(true)
     expect(isRoomCommitConflict({ ok: true, current_version: 4 })).toBe(false)
+  })
+})
+
+describe('online rack order synchronization', () => {
+  it('keeps existing tiles at their exact positions and fills incoming tiles into free slots', () => {
+    const localRack = createEmptyRack()
+    localRack[2] = { id: 'a', letter: 'A', points: 1, isBlank: false }
+    localRack[7] = { id: 'b', letter: 'B', points: 3, isBlank: false }
+    localRack[12] = { id: 'c', letter: 'C', points: 2, isBlank: false }
+    const snapshotRack = createEmptyRack()
+    snapshotRack[0] = { id: 'new-collision', letter: 'D', points: 2, isBlank: false }
+    snapshotRack[1] = { id: 'a', letter: 'A', points: 1, isBlank: false }
+    snapshotRack[2] = { id: 'b', letter: 'B', points: 3, isBlank: false }
+    snapshotRack[4] = { id: 'c', letter: 'C', points: 2, isBlank: false }
+    snapshotRack[9] = { id: 'new-free', letter: 'E', points: 1, isBlank: false }
+
+    const rack = preserveRackOrder(localRack, snapshotRack)
+
+    expect(rack[2]?.id).toBe('a')
+    expect(rack[7]?.id).toBe('b')
+    expect(rack[12]?.id).toBe('c')
+    expect(rack[0]?.id).toBe('new-collision')
+    expect(rack[9]?.id).toBe('new-free')
+    expect(rack.flatMap((tile, index) => tile ? [] : [index])).toEqual([
+      1, 3, 4, 5, 6, 8, 10, 11, 13, 14, 15,
+    ])
+  })
+
+  it('preserves all 14 tiles, including slots 7 and 15', () => {
+    const localRack = createEmptyRack()
+    const snapshotRack = createEmptyRack()
+    const occupiedIndexes = [...Array.from({ length: 13 }, (_, index) => index), 15]
+
+    occupiedIndexes.forEach((index) => {
+      const tile = {
+        id: `tile-${index}`,
+        letter: 'A',
+        points: 1,
+        isBlank: false,
+      }
+      localRack[index] = tile
+      snapshotRack[index] = tile
+    })
+
+    const rack = preserveRackOrder(localRack, snapshotRack)
+
+    expect(rack.filter(Boolean)).toHaveLength(14)
+    expect(rack[7]?.id).toBe('tile-7')
+    expect(rack[15]?.id).toBe('tile-15')
+    expect(rack.flatMap((tile) => tile ? [tile.id] : [])).toEqual(
+      occupiedIndexes.map((index) => `tile-${index}`),
+    )
   })
 })
 

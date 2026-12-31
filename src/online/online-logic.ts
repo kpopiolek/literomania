@@ -1,4 +1,5 @@
-import type { GameState } from '../engine/types.ts'
+import { createEmptyRack } from '../engine/config.ts'
+import type { GameState, Rack } from '../engine/types.ts'
 import { createInitialGameState, drawStartingPlayerIndex } from '../engine/setup.ts'
 import type { RoomPlayerRecord, RoomStatus } from './types.ts'
 
@@ -68,6 +69,35 @@ export function getRoomExpirationDelay(
 
 export function isMyTurn(state: GameState, mySeatIndex: number): boolean {
   return state.status === 'playing' && state.currentPlayerIndex === mySeatIndex
+}
+
+export function preserveRackOrder(
+  localRack: Rack,
+  snapshotRack: Rack,
+): Rack {
+  const snapshotTiles = new Map(snapshotRack.flatMap((tile) =>
+    tile ? [[tile.id, tile] as const] : [],
+  ))
+  const retainedIds = new Set<string>()
+  const rack = createEmptyRack()
+
+  for (let index = 0; index < rack.length; index += 1) {
+    const tile = localRack[index]
+    const updatedTile = tile ? snapshotTiles.get(tile.id) : undefined
+    if (!updatedTile) continue
+    rack[index] = updatedTile
+    retainedIds.add(updatedTile.id)
+  }
+
+  for (let index = 0; index < snapshotRack.length; index += 1) {
+    const tile = snapshotRack[index]
+    if (!tile || retainedIds.has(tile.id)) continue
+    const targetIndex = rack[index] === null ? index : rack.indexOf(null)
+    if (targetIndex < 0) break
+    rack[targetIndex] = tile
+    retainedIds.add(tile.id)
+  }
+  return rack
 }
 
 export function isRoomCommitConflict(result: { ok: boolean; current_version: number }): boolean {

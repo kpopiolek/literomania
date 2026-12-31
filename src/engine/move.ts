@@ -7,6 +7,7 @@ import type {
   Coordinate,
   GameState,
   HistoryEntry,
+  LastAction,
   MoveAnalysisResult,
   MoveErrorCode,
   MoveProposal,
@@ -119,8 +120,8 @@ function scoreWord(
   for (const cell of cells) {
     if (!placements.has(coordinateKey(cell))) continue
     const bonus = board[cell.row][cell.col].bonus
-    if (bonus === '2W') wordMultiplier *= 2
-    else if (bonus === '3W') wordMultiplier *= 3
+    if (bonus === '2W') wordMultiplier = Math.max(wordMultiplier, 2)
+    else if (bonus === '3W') wordMultiplier = Math.max(wordMultiplier, 3)
   }
 
   return { word, score: letterTotal * wordMultiplier, cells }
@@ -356,6 +357,13 @@ export function commitMove(state: GameState, proposal: MoveProposal): GameState 
     })),
     totalScore: proposal.totalScore,
   }
+  const lastAction: LastAction = {
+    kind: 'move',
+    playerId: currentPlayer.id,
+    cells: proposal.placements.map(({ row, col }) => ({ row, col })),
+    words: proposal.words.map(({ word }) => word),
+    score: proposal.totalScore,
+  }
 
   return {
     ...state,
@@ -367,6 +375,7 @@ export function commitMove(state: GameState, proposal: MoveProposal): GameState 
     status: shouldFinish ? 'finished' : 'playing',
     consecutivePasses: scorelessTurns,
     history: [...state.history, historyEntry],
+    lastAction,
     winnerIds: shouldFinish ? getWinnerIds(players) : [],
   }
 }
@@ -392,6 +401,13 @@ export function passTurn(state: GameState): GameState {
     status: shouldFinish ? 'finished' : 'playing',
     consecutivePasses: scorelessTurns,
     history: [...state.history, historyEntry],
+    lastAction: {
+      kind: 'pass',
+      playerId: currentPlayer.id,
+      cells: [],
+      words: [],
+      score: 0,
+    },
     winnerIds: shouldFinish ? getWinnerIds(players) : [],
   }
 }
@@ -459,6 +475,13 @@ export function exchangeTiles(
         tileCount: rackIndexes.length,
       },
     ],
+    lastAction: {
+      kind: 'exchange',
+      playerId: currentPlayer.id,
+      cells: [],
+      words: [],
+      score: 0,
+    },
     winnerIds: shouldFinish ? getWinnerIds(settledPlayers) : [],
   }
 }

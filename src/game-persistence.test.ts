@@ -62,6 +62,13 @@ describe('game save serialization', () => {
     expect(result).toEqual({ ok: true, save })
   })
 
+  it('accepts earlier saves that predate synchronized last-action data', () => {
+    const save = createSave()
+    delete save.gameState.lastAction
+
+    expect(deserializeGameSave(serializeGameSave(save))).toEqual({ ok: true, save })
+  })
+
   it('restores a game with an exchange history entry', () => {
     const save = createSave()
     save.gameState.history.push({

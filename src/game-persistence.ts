@@ -9,6 +9,7 @@ import type {
   Coordinate,
   GameState,
   HistoryEntry,
+  LastAction,
   ScoredWord,
   Tile,
 } from './engine/types.ts'
@@ -110,6 +111,27 @@ function isHistoryEntry(
     isNonNegativeInteger(value.totalScore)
 }
 
+function isLastAction(value: unknown, playerIds: Set<string>): value is LastAction {
+  if (!isRecord(value) ||
+      typeof value.playerId !== 'string' ||
+      !playerIds.has(value.playerId) ||
+      !Array.isArray(value.cells) ||
+      !Array.isArray(value.words) ||
+      !isNonNegativeInteger(value.score)) {
+    return false
+  }
+  if (value.kind === 'move') {
+    return value.cells.length > 0 &&
+      value.cells.every(isCoordinate) &&
+      value.words.length > 0 &&
+      value.words.every((word) => typeof word === 'string')
+  }
+  return (value.kind === 'pass' || value.kind === 'exchange') &&
+    value.cells.length === 0 &&
+    value.words.length === 0 &&
+    value.score === 0
+}
+
 function isGameState(value: unknown): value is GameState {
   if (!isRecord(value) ||
       !Array.isArray(value.board) ||
@@ -173,7 +195,10 @@ function isGameState(value: unknown): value is GameState {
     }
   }
 
-  return value.history.every((entry) => isHistoryEntry(entry, playerIds, rackTileLimit))
+  return value.history.every((entry) => isHistoryEntry(entry, playerIds, rackTileLimit)) &&
+    (value.lastAction === undefined ||
+      value.lastAction === null ||
+      isLastAction(value.lastAction, playerIds))
 }
 
 function isLastMove(value: unknown, playerIds: Set<string>): value is LastMove | null {
