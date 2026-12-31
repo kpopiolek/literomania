@@ -59,6 +59,7 @@ export function createInitialGameState(
     status: 'playing',
     consecutivePasses: 0,
     history: [],
+    lastAction: null,
     winnerIds: [],
   }
 }

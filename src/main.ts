@@ -27,6 +27,7 @@ import {
   isRoomCommitConflict,
   isValidRoomCode,
   mapRoomRpcError,
+  preserveRackOrder,
 } from './online/online-logic.ts'
 import {
   commitRoomState,
@@ -59,6 +60,7 @@ import type {
   GameState,
   MoveAnalysisResult,
   MoveProposal,
+  LastAction,
   Tile,
   TilePlacement,
 } from './engine/types.ts'
@@ -204,6 +206,7 @@ let validationStatus = ''
 let boardScale = 1
 let pointerInteraction: PointerInteraction | null = null
 let draggingDraftTileId: string | null = null
+let rackReorderTileId: string | null = null
 let pinchInteraction: PinchInteraction | null = null
 const boardPointers = new Map<number, BoardPointer>()
 let suppressNextClick = false
@@ -354,6 +357,8 @@ function applyOnlineSnapshot(snapshot: RoomSnapshot): void {
     (player) => player.id === onlineRoom?.userId,
   ) ?? -1
   const stateChanged = snapshot.room.version !== onlineRoom.version
+  const previousActivePlayerId = gameState.players[gameState.currentPlayerIndex]?.id
+  const previousTurn = gameState.turn
   onlineRoom = {
     ...onlineRoom,
     code: snapshot.room.code,
@@ -375,6 +380,7 @@ function applyOnlineSnapshot(snapshot: RoomSnapshot): void {
     exchangeIndexes = []
     pendingMoveApproval = null
     blankPickerTileId = null
+    rackReorderTileId = null
     handoffPending = false
     pointerInteraction = null
     pinchInteraction = null
@@ -394,21 +400,49 @@ function applyOnlineSnapshot(snapshot: RoomSnapshot): void {
     return
   }
   onlineError = ''
-  if (snapshot.room.state) {
-    gameState = snapshot.room.state
-    lastMove = null
+  const snapshotState = snapshot.room.state
+  if (snapshotState) {
+    const localRack = gameState.players.find((player) => player.id === onlineRoom?.userId)?.rack
+    gameState = localRack
+      ? {
+          ...snapshotState,
+          players: snapshotState.players.map((player) =>
+            player.id === onlineRoom?.userId
+              ? {
+                  ...player,
+                  rack: preserveRackOrder(localRack, player.rack),
+                }
+              : player,
+          ),
+        }
+      : snapshotState
+    const lastAction = gameState.lastAction
+    lastMove = lastAction?.kind === 'move'
+      ? {
+          playerId: lastAction.playerId,
+          cells: lastAction.cells,
+          words: lastAction.words,
+          score: lastAction.score,
+        }
+      : null
+    const activePlayerId = gameState.players[gameState.currentPlayerIndex]?.id
+    const turnChanged = previousActivePlayerId !== activePlayerId || previousTurn !== gameState.turn
+    if (turnChanged) {
+      boardCursorState = resetBoardCursorState()
+    } else if (stateChanged) {
+      updateBoardCursor(null)
+    }
     if (stateChanged) {
       draftPlacements = []
       draftStartCursor = null
       selectedTileId = null
-      updateBoardCursor(null)
+      rackReorderTileId = null
       boardScale = 1
       exchangeMode = false
       exchangeIndexes = []
       pendingMoveApproval = null
       validationStatus = ''
       blankPickerTileId = null
-      lastMove = null
       clearHint()
       pendingMoveApproval = null
     }
@@ -461,7 +495,7 @@ async function connectToOnlineRoom(info: StoredOnlineRoom): Promise<void> {
     draftPlacements = []
     draftStartCursor = null
     selectedTileId = null
-    updateBoardCursor(null)
+    boardCursorState = resetBoardCursorState()
     blankPickerTileId = null
     exchangeMode = false
     exchangeIndexes = []
@@ -617,6 +651,7 @@ async function startOnlineGame(): Promise<void> {
   onlineError = ''
   try {
     const initialState = createOnlineInitialGameState(onlineRoom.snapshot.players)
+    boardCursorState = resetBoardCursorState()
     const result = await commitRoomState(
       onlineRoom.roomId,
       onlineRoom.version,
@@ -738,6 +773,19 @@ function makeLastMove(proposal: MoveProposal, playerId: string): LastMove {
   }
 }
 
+function renderOnlineLastAction(lastAction: LastAction | null | undefined): string {
+  if (!isOnlineGame() || !lastAction) return ''
+  const playerName = gameState.players.find((player) => player.id === lastAction.playerId)?.name
+  if (!playerName) return ''
+
+  const message = lastAction.kind === 'move'
+    ? `${playerName}: ${lastAction.words.map((word) => word.toLocaleUpperCase('pl-PL')).join(', ')} (+${lastAction.score} pkt)`
+    : lastAction.kind === 'pass'
+      ? `${playerName}: pas`
+      : `${playerName}: wymiana płytek`
+  return `<p class="online-last-action" role="status">${escapeHtml(message)}</p>`
+}
+
 function startLocalHandoff(message: string): void {
   handoffPending = !isOnlineGame() && gameMode === 'two-player' && gameState.status === 'playing'
   handoffMessage = message
@@ -814,6 +862,7 @@ function resetGame(mode: GameMode = gameMode, playerCount = newGamePlayerCount):
   draftPlacements = []
   draftStartCursor = null
   selectedTileId = null
+  rackReorderTileId = null
   blankPickerTileId = null
   exchangeMode = false
   exchangeIndexes = []
@@ -843,6 +892,7 @@ function resumeGame(save: GameSave): void {
   draftPlacements = []
   draftStartCursor = null
   selectedTileId = null
+  rackReorderTileId = null
   blankPickerTileId = null
   exchangeMode = false
   exchangeIndexes = []
@@ -975,12 +1025,16 @@ function renderRack(): string {
     const hinted = visibleTile !== null && hintedRackIndexes.has(index)
     const selected = exchangeMode
       ? exchangeIndexes.includes(index)
-      : visibleTile?.id === selectedTileId
-    const disabled = gameState.status === 'finished' || isBotTurn() || botThinking ||
-      (isOnlineGame() && (!isOnlinePlayerTurn() || onlineBusy)) ||
+      : visibleTile?.id === selectedTileId || visibleTile?.id === rackReorderTileId
+    const emptySlotDisabled = !visibleTile &&
+      !selectedTileId &&
+      draftPlacements.length === 0 &&
+      !(isOnlineGame() && !isOnlinePlayerTurn())
+    const disabled = gameState.status === 'finished' ||
+      (isOnlineGame() ? onlineBusy : isBotTurn() || botThinking) ||
       (exchangeMode
         ? !visibleTile || (!selected && exchangeIndexes.length >= exchangeLimit)
-        : !visibleTile && !selectedTileId && draftPlacements.length === 0)
+        : emptySlotDisabled)
     const selectedLabel = exchangeMode
       ? selected ? ', zaznaczona do wymiany' : ''
       : selected ? ', zaznaczony' : ''
@@ -1053,6 +1107,71 @@ function applyTheme(): void {
   if (themeColor) themeColor.content = isDarkTheme() ? '#0d1520' : '#f4f6f8'
 }
 
+function renderInstructionsDialog(): string {
+  return `
+    <dialog class="instructions-dialog" data-instructions-dialog aria-labelledby="instructions-title">
+      <div class="instructions-content">
+        <header class="instructions-header">
+          <h2 id="instructions-title">Jak grać?</h2>
+          <button type="button" class="button button-close" data-action="close-instructions" aria-label="Zamknij instrukcję">×</button>
+        </header>
+        <div class="instructions-body">
+          <section class="instructions-section">
+            <h3>Zasady gry</h3>
+            <p><strong>Cel gry</strong> – układanie na planszy 15×15 powiązanych ze sobą polskich słów z płytek na stojaku i zdobycie większej liczby punktów niż przeciwnik (bot lub drugi gracz).</p>
+            <p><strong>Stojak i blanki</strong> – gracze mają 14 płytek przy 2 graczach i 7 płytek przy 3–4 graczach. W woreczku są 2 blanki; po położeniu na planszy wybiera się jedną z 32 polskich liter, a blank wciąż ma 0 punktów. Solo vs Bot nie zawiera blanków.</p>
+            <p><strong>Początek gry</strong> – w lokalnej grze PvP 2–4 graczy oraz w pokoju online host losuje gracza rozpoczynającego. W trybie Solo vs Bot rozpoczyna Gracz.</p>
+            <p><strong>Pierwszy ruch</strong> – pierwsze słowo musi składać się z co najmniej dwóch liter, leżeć poziomo lub pionowo i przechodzić przez środkowe pole planszy.</p>
+          </section>
+
+          <section class="instructions-section">
+            <h3>Kolejne ruchy</h3>
+            <p>Każde następne słowo musi łączyć się z literami już leżącymi na planszy. Można przedłużać istniejące wyrazy, krzyżować je pod kątem prostym lub dokładać równolegle. Obowiązują trzy reguły:</p>
+            <ul>
+              <li>wszystkie płytki wyłożone w jednej turze muszą leżeć w jednej ciągłej linii (poziomej albo pionowej) – nie wolno układać słów po skosie ani w dwóch osobnych miejscach planszy naraz;</li>
+              <li>każda płytka stykająca się z inną płytką na sąsiednim polu musi tworzyć z nią poprawne słowo, tak jak w krzyżówce;</li>
+              <li>po zatwierdzeniu ruchu gra automatycznie dobiera nowe litery z woreczka, dopóki nie będzie pusty.</li>
+            </ul>
+          </section>
+
+          <section class="instructions-section">
+            <h3>Punktacja i pola premiowe</h3>
+            <p>Wartość słowa to suma punktów widocznych na płytkach powiększona o premie z planszy:</p>
+            <ul>
+              <li><strong>2L / 3L</strong> – podwaja lub potraja wartość pojedynczej litery położonej na tym polu;</li>
+              <li><strong>2W / 3W</strong> – mnożniki słowne nie łączą się: dla jednego słowa działa tylko najwyższa przykryta premia (2W + 3W = ×3); premie literowe nadal sumują się i mnożą przez premię słowną;</li>
+              <li><strong>blank (pusta płytka)</strong> – zastępuje dowolną wybraną literę, ale zawsze ma wartość 0 punktów (także na polach 2L i 3L).</li>
+            </ul>
+            <p>Każde pole premiowe działa tylko w turze, w której kładziesz na nim płytkę. Jeżeli jednym ruchem utworzysz kilka słów naraz, punkty naliczają się za każde z nich.</p>
+          </section>
+
+          <section class="instructions-section">
+            <h3>Słownik i pasowanie</h3>
+            <p>Po kliknięciu <strong>Zagraj</strong> gra sprawdza ułożone słowa w aktualnym słowniku. Słowa spoza słownika wymagają ręcznego potwierdzenia, a w trybie lokalnym także akceptacji kolejnego gracza. W trybie online ruch jest sprawdzany po stronie gry; nie ma anonimowego głosowania nad słowami. Odrzucony ruch można poprawić lub cofnąć bez utraty kolejki. Możesz też kliknąć <strong>Wymień</strong>, zaznaczyć do wymiany maksymalnie tyle płytek, ile wynosi mniejsza z liczby płytek w woreczku i na stojaku, a następnie potwierdzić. Wymiana kończy turę; nie można jej wykonać, gdy woreczek jest pusty lub płytki są już wyłożone na planszy.</p>
+          </section>
+
+          <section class="instructions-section">
+            <h3>Koniec gry</h3>
+            <p>Partia natychmiast kończy się, gdy woreczek jest pusty i jeden z graczy wyłożył wszystkie swoje płytki, albo po limicie kolejnych tur bez punktów: każdy gracz wykonuje dwie takie tury z rzędu. Na koniec każdy traci punkty za wartość pozostałych mu płytek; blank bez przypisanej wartości nie odejmuje punktów. Jeśli gracz zakończył przez wyłożenie wszystkich płytek, otrzymuje dodatkowo średnią z pozostałych punktów rywali, zaokrągloną matematycznie do najbliższej liczby całkowitej. Przy zakończeniu turami bez punktów bonus za wyjście nie jest przyznawany.</p>
+          </section>
+
+          <section class="instructions-section">
+            <h3>Sterowanie</h3>
+            <ul>
+              <li><strong>Układanie liter</strong> – kliknij pole na planszy, żeby ustawić kursor (ponowne kliknięcie zmienia kierunek: poziomo/pionowo), a potem wybieraj litery ze stojaka lub wpisuj je z klawiatury. Płytki możesz też przeciągać bezpośrednio na planszę.</li>
+              <li><strong>Blanki</strong> – po położeniu wybierz jedną z 32 polskich liter. Blank ma 0 pkt także na premii literowej, ale aktywuje premię słowną; anulowanie wyboru oddaje go na stojak.</li>
+              <li><strong>Cofnij</strong> – zwraca płytki z bieżącej tury na stojak i przywraca kursor na pole startowe.</li>
+              <li><strong>Mieszaj</strong> – miesza kolejność płytek na stojaku.</li>
+              <li><strong>Wymień</strong> – wybierz płytki do wymiany z woreczkiem i potwierdź; wymiana kończy turę.</li>
+              <li><strong>Podpowiedź w PvP</strong> – w pokojach online jest opcją domyślnie wyłączoną i może ją włączyć host. Podpowiedzi działają bez uwzględniania blanków: pierwsze kliknięcie pokazuje proponowane słowo na planszy i zmienia przycisk w <strong>Zatwierdź</strong>, a drugie układa i zatwierdza ruch.</li>
+            </ul>
+          </section>
+        </div>
+      </div>
+    </dialog>
+  `
+}
+
 function renderLobby(openNewGame = false): void {
   const activeSave = readGameSave()
   const dialogWasOpen = appRoot.querySelector<HTMLDialogElement>('[data-new-game-dialog]')?.open
@@ -1066,6 +1185,7 @@ function renderLobby(openNewGame = false): void {
         <h1>Literomania</h1>
       </div>
       <div class="lobby-header-actions">
+        <button type="button" class="button button-help" data-action="help" aria-label="Zasady gry" title="Zasady gry">Zasady</button>
         <button type="button" class="button button-theme" data-action="theme-toggle" aria-label="Przełącz na tryb ${darkTheme ? 'jasny' : 'ciemny'}" aria-pressed="${darkTheme}">${darkTheme ? '☀' : '☾'}</button>
       </div>
     </header>
@@ -1195,6 +1315,7 @@ function renderLobby(openNewGame = false): void {
         ${newGameMode !== 'private-room' ? '<button type="button" class="button button-primary new-game-start" data-action="start-configured-game">Rozpocznij grę</button>' : ''}
       </div>
     </dialog>
+    ${renderInstructionsDialog()}
   `
   if (openNewGame || dialogWasOpen) {
     appRoot.querySelector<HTMLDialogElement>('[data-new-game-dialog]')?.showModal()
@@ -1318,6 +1439,8 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
   const isPlaying = gameState.status === 'playing'
   const isOnline = isOnlineGame()
   const onlineTurn = !isOnline || isOnlinePlayerTurn()
+  const canReorderRack = isPlaying && !onlineBusy &&
+    (isOnline || (!isBotTurn() && !botThinking && !handoffPending))
   const localHandoff = handoffPending && !isOnline
   const canAct = isPlaying && !isBotTurn() && !botThinking && !handoffPending &&
     onlineTurn && !onlineBusy
@@ -1339,20 +1462,6 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           ${isOnline && onlineRoom?.snapshot.room.status === 'playing' && onlineRoom.snapshot.room.host_id === onlineRoom.userId
             ? `<button type="button" class="button" data-action="close-online-room" ${onlineBusy ? 'disabled' : ''}>Zamknij pokój</button>`
             : ''}
-          ${!isOnline ? `<select class="button button-mode" data-action="game-mode" aria-label="Tryb gry" ${hasGameProgress() ? 'disabled' : ''}>
-            <option value="two-player"${gameMode === 'two-player' ? ' selected' : ''}>Lokalna</option>
-            <option value="solo"${gameMode === 'solo' ? ' selected' : ''}>Solo vs Bot</option>
-          </select>` : ''}
-          ${!isOnline && gameMode === 'solo' ? `
-            <label class="bot-difficulty-label" for="bot-difficulty">
-              <span>Poziom bota</span>
-              <select id="bot-difficulty" class="button button-difficulty" data-action="bot-difficulty" aria-label="Poziom trudności bota" ${hasGameProgress() ? 'disabled' : ''}>
-                ${BOT_DIFFICULTIES.map((difficulty) =>
-                  `<option value="${difficulty}"${botDifficulty === difficulty ? ' selected' : ''}>${difficulty}</option>`,
-                ).join('')}
-              </select>
-            </label>
-          ` : ''}
         </div>
       </div>
       <div class="score-row" aria-label="Wyniki graczy">
@@ -1379,6 +1488,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
             : localHandoff
           ? '<p class="preview-hint">Przekazanie telefonu — ruch jest zablokowany.</p>'
           : renderPreview(analysis)}</div>
+        ${renderOnlineLastAction(gameState.lastAction)}
         <div class="move-meta">
           <span class="dictionary-status" role="status">${escapeHtml(dictionaryStatus)}</span>
           <span class="bag-info" aria-label="Płytek w woreczku">Woreczek: ${gameState.bag.length}</span>
@@ -1411,7 +1521,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
           <div class="action-row action-row-secondary">
             <button type="button" class="button button-pass" data-action="pass" ${canAct ? '' : 'disabled'}>Pomiń turę</button>
             ${isOnline && !onlineRoom?.snapshot.room.hints_enabled ? '' : `<button type="button" class="button" data-action="hint" ${canAct && !hintBusy ? '' : 'disabled'}>${hintProposal ? 'Zatwierdź' : 'Podpowiedź'}</button>`}
-            <button type="button" class="button" data-action="shuffle" ${canAct ? '' : 'disabled'}>Mieszaj</button>
+            <button type="button" class="button" data-action="shuffle" ${canReorderRack ? '' : 'disabled'}>Mieszaj</button>
             <button type="button" class="button" data-action="exchange" ${canAct && gameState.bag.length > 0 && draftPlacements.length === 0 ? '' : 'disabled'}>Wymień</button>
           </div>
         `}
@@ -1420,66 +1530,7 @@ function render(autoPanTarget?: Pick<BoardCursor, 'row' | 'col'>): void {
     </main>
     ${renderMoveApproval()}
     ${renderBlankPicker()}
-    <dialog class="instructions-dialog" data-instructions-dialog aria-labelledby="instructions-title">
-      <div class="instructions-content">
-        <header class="instructions-header">
-          <h2 id="instructions-title">Jak grać?</h2>
-          <button type="button" class="button button-close" data-action="close-instructions" aria-label="Zamknij instrukcję">×</button>
-        </header>
-        <div class="instructions-body">
-          <section class="instructions-section">
-            <h3>Zasady gry</h3>
-            <p><strong>Cel gry</strong> – układanie na planszy 15×15 powiązanych ze sobą polskich słów z płytek na stojaku i zdobycie większej liczby punktów niż przeciwnik (bot lub drugi gracz).</p>
-            <p><strong>Stojak i blanki</strong> – gracze mają 14 płytek przy 2 graczach i 7 płytek przy 3–4 graczach. W woreczku są 2 blanki; po położeniu na planszy wybiera się jedną z 32 polskich liter, a blank wciąż ma 0 punktów. Solo vs Bot nie zawiera blanków.</p>
-            <p><strong>Początek gry</strong> – w lokalnej grze PvP 2–4 graczy oraz w pokoju online host losuje gracza rozpoczynającego. W trybie Solo vs Bot rozpoczyna Gracz.</p>
-            <p><strong>Pierwszy ruch</strong> – pierwsze słowo musi składać się z co najmniej dwóch liter, leżeć poziomo lub pionowo i przechodzić przez środkowe pole planszy.</p>
-          </section>
-
-          <section class="instructions-section">
-            <h3>Kolejne ruchy</h3>
-            <p>Każde następne słowo musi łączyć się z literami już leżącymi na planszy. Można przedłużać istniejące wyrazy, krzyżować je pod kątem prostym lub dokładać równolegle. Obowiązują trzy reguły:</p>
-            <ul>
-              <li>wszystkie płytki wyłożone w jednej turze muszą leżeć w jednej ciągłej linii (poziomej albo pionowej) – nie wolno układać słów po skosie ani w dwóch osobnych miejscach planszy naraz;</li>
-              <li>każda płytka stykająca się z inną płytką na sąsiednim polu musi tworzyć z nią poprawne słowo, tak jak w krzyżówce;</li>
-              <li>po zatwierdzeniu ruchu gra automatycznie dobiera nowe litery z woreczka, dopóki nie będzie pusty.</li>
-            </ul>
-          </section>
-
-          <section class="instructions-section">
-            <h3>Punktacja i pola premiowe</h3>
-            <p>Wartość słowa to suma punktów widocznych na płytkach powiększona o premie z planszy:</p>
-            <ul>
-              <li><strong>2L / 3L</strong> – podwaja lub potraja wartość pojedynczej litery położonej na tym polu;</li>
-              <li><strong>2W / 3W</strong> – podwaja lub potraja wartość całego ułożonego słowa;</li>
-              <li><strong>blank (pusta płytka)</strong> – zastępuje dowolną wybraną literę, ale zawsze ma wartość 0 punktów (także na polach 2L i 3L).</li>
-            </ul>
-            <p>Każde pole premiowe działa tylko w turze, w której kładziesz na nim płytkę. Jeżeli jednym ruchem utworzysz kilka słów naraz, punkty naliczają się za każde z nich.</p>
-          </section>
-
-          <section class="instructions-section">
-            <h3>Słownik i pasowanie</h3>
-            <p>Po kliknięciu <strong>Zagraj</strong> gra sprawdza ułożone słowa w aktualnym słowniku. Słowa spoza słownika wymagają ręcznego potwierdzenia, a w trybie lokalnym także akceptacji kolejnego gracza. W trybie online ruch jest sprawdzany po stronie gry; nie ma anonimowego głosowania nad słowami. Odrzucony ruch można poprawić lub cofnąć bez utraty kolejki. Możesz też kliknąć <strong>Wymień</strong>, zaznaczyć do wymiany maksymalnie tyle płytek, ile wynosi mniejsza z liczby płytek w woreczku i na stojaku, a następnie potwierdzić. Wymiana kończy turę; nie można jej wykonać, gdy woreczek jest pusty lub płytki są już wyłożone na planszy.</p>
-          </section>
-
-          <section class="instructions-section">
-            <h3>Koniec gry</h3>
-            <p>Partia natychmiast kończy się, gdy woreczek jest pusty i jeden z graczy wyłożył wszystkie swoje płytki, albo po limitie kolejnych tur bez punktów: każdy gracz wykonuje dwie takie tury z rzędu. Na koniec każdy traci punkty za wartość pozostałych mu płytek; blank bez przypisanej wartości nie odejmuje punktów. Jeśli gracz zakończył przez wyłożenie wszystkich płytek, otrzymuje dodatkowo średnią punktów pozostałych u rywali, zaokrągloną matematycznie do liczby całkowitej: <strong>Math.round(suma pozostałych punktów rywali / (liczba graczy - 1))</strong>. Przy zakończeniu turami bez punktów bonus za wyjście nie jest przyznawany.</p>
-          </section>
-
-          <section class="instructions-section">
-            <h3>Sterowanie</h3>
-            <ul>
-              <li><strong>Układanie liter</strong> – kliknij pole na planszy, żeby ustawić kursor (ponowne kliknięcie zmienia kierunek: poziomo/pionowo), a potem wybieraj litery ze stojaka lub wpisuj je z klawiatury. Płytki możesz też przeciągać bezpośrednio na planszę.</li>
-              <li><strong>Blanki</strong> – po położeniu wybierz jedną z 32 polskich liter. Blank ma 0 pkt także na premii literowej, ale aktywuje premię słowną; anulowanie wyboru oddaje go na stojak.</li>
-              <li><strong>Cofnij</strong> – zwraca płytki z bieżącej tury na stojak i przywraca kursor na pole startowe.</li>
-              <li><strong>Mieszaj</strong> – miesza kolejność płytek na stojaku.</li>
-              <li><strong>Wymień</strong> – wybierz płytki do wymiany z woreczkiem i potwierdź; wymiana kończy turę.</li>
-              <li><strong>Podpowiedź w PvP</strong> – w pokojach online jest opcją domyślnie wyłączoną i może ją włączyć host. Podpowiedzi działają bez uwzględniania blanków: pierwsze kliknięcie pokazuje proponowane słowo na planszy i zmienia przycisk w <strong>Zatwierdź</strong>, a drugie układa i zatwierdza ruch.</li>
-            </ul>
-          </section>
-        </div>
-      </div>
-    </dialog>
+    ${renderInstructionsDialog()}
   `
   if (previousScroll) {
     const viewport = appRoot.querySelector<HTMLElement>('[data-board-viewport]')
@@ -1573,7 +1624,7 @@ function commitProposedMove(proposal: MoveProposal): void {
     draftPlacements = []
     draftStartCursor = null
     selectedTileId = null
-    updateBoardCursor(null)
+    boardCursorState = resetBoardCursorState()
     blankPickerTileId = null
     botStatus = ''
     void commitOnlineState(nextState)
@@ -2079,6 +2130,13 @@ function updateDropHighlight(target: HTMLElement | null): void {
   } else if (slot?.dataset.rackIndex !== undefined) {
     slot.classList.add('drop-target')
   }
+}
+
+function reorderRackTile(tileId: string, targetIndex: number): void {
+  const rack = getRackPlayer().rack
+  const sourceIndex = rack.findIndex((tile) => tile?.id === tileId)
+  if (sourceIndex < 0 || sourceIndex === targetIndex) return
+  updateCurrentRack(swapRackSlots(rack, sourceIndex, targetIndex))
 }
 
 function completeDrop(event: PointerEvent, source: DragSource): void {
@@ -2652,7 +2710,7 @@ appRoot.addEventListener('click', (event) => {
       draftPlacements = []
       draftStartCursor = null
       selectedTileId = null
-      updateBoardCursor(null)
+      boardCursorState = resetBoardCursorState()
       blankPickerTileId = null
       botStatus = ''
       validationStatus = ''
@@ -2700,6 +2758,35 @@ appRoot.addEventListener('click', (event) => {
       commitProposedMove(hintProposal)
     } else {
       void showHint()
+    }
+    return
+  }
+  if (isOnlineGame() && !isOnlinePlayerTurn()) {
+    if (onlineBusy || gameState.status === 'finished') return
+    if (action === 'shuffle') {
+      updateCurrentRack(shuffleRack(getRackPlayer().rack))
+      rackReorderTileId = null
+      render()
+      return
+    }
+    if (button.dataset.rackIndex !== undefined) {
+      const rackIndex = Number(button.dataset.rackIndex)
+      const tile = getRackPlayer().rack[rackIndex]
+      if (!tile) {
+        if (rackReorderTileId !== null) {
+          reorderRackTile(rackReorderTileId, rackIndex)
+          rackReorderTileId = null
+          render()
+        }
+        return
+      }
+      if (rackReorderTileId === null) {
+        rackReorderTileId = tile.id
+      } else {
+        reorderRackTile(rackReorderTileId, rackIndex)
+        rackReorderTileId = null
+      }
+      render()
     }
     return
   }
@@ -2752,7 +2839,8 @@ appRoot.addEventListener('click', (event) => {
     return
   }
   if (action === 'shuffle') {
-    updateCurrentRack(shuffleRack(getCurrentPlayer().rack))
+    updateCurrentRack(shuffleRack(getRackPlayer().rack))
+    rackReorderTileId = null
     selectedTileId = null
     render()
     return
@@ -2765,7 +2853,7 @@ appRoot.addEventListener('click', (event) => {
       draftPlacements = []
       draftStartCursor = null
       selectedTileId = null
-      updateBoardCursor(null)
+      boardCursorState = resetBoardCursorState()
       blankPickerTileId = null
       botStatus = ''
       validationStatus = ''

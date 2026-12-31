@@ -44,6 +44,22 @@ export type HistoryEntry =
       playerId: string
     }
 
+export type LastAction =
+  | {
+      kind: 'move'
+      playerId: string
+      cells: Coordinate[]
+      words: string[]
+      score: number
+    }
+  | {
+      kind: 'exchange' | 'pass'
+      playerId: string
+      cells: []
+      words: []
+      score: 0
+    }
+
 export interface MoveProposal {
   placements: Array<TilePlacement & { tile: Tile }>
   words: ScoredWord[]
@@ -115,5 +131,6 @@ export interface GameState {
   status: GameStatus
   consecutivePasses: number
   history: HistoryEntry[]
+  lastAction?: LastAction | null
   winnerIds: string[]
 }

@@ -44,6 +44,13 @@ describe('move analysis', () => {
     expect(state.currentPlayerIndex).toBe(2)
     const nextTurn = passTurn(state)
     expect(nextTurn.currentPlayerIndex).toBe(0)
+    expect(nextTurn.lastAction).toEqual({
+      kind: 'pass',
+      playerId: 'player-3',
+      cells: [],
+      words: [],
+      score: 0,
+    })
     const thirdTurn = passTurn(nextTurn)
     expect(thirdTurn.currentPlayerIndex).toBe(1)
   })
@@ -84,6 +91,11 @@ describe('move analysis', () => {
       expect(nextState.history.at(-1)).toMatchObject({
         kind: 'exchange',
         tileCount: expectedRackSize,
+      })
+      expect(nextState.lastAction).toMatchObject({
+        kind: 'exchange',
+        playerId: 'player-1',
+        score: 0,
       })
     })
 
@@ -393,22 +405,53 @@ describe('move analysis', () => {
     expect(result.proposal.totalScore).toBe(24)
   })
 
-  it('multiplies word premiums applied to the same word', () => {
-    const tiles = Array.from({ length: 8 }, (_, index) =>
-      makeTile(`tile-${index}`, 'A'),
-    )
-    const state = makeState(tiles)
-    const placements = tiles.map((_, index) => ({
-      row: index,
-      col: 7,
-      rackIndex: index,
-    }))
+  it.each([
+    { bonuses: ['2W', '2W'], multiplier: 2 },
+    { bonuses: ['3W', '3W'], multiplier: 3 },
+    { bonuses: ['2W', '3W'], multiplier: 3 },
+  ] as const)(
+    'uses only the highest word premium for $bonuses',
+    ({ bonuses, multiplier }) => {
+      const state = makeState([
+        makeTile('a', 'A'),
+        makeTile('b', 'A'),
+        makeTile('c', 'A'),
+      ])
+      state.board[7]![6]!.bonus = bonuses[0]
+      state.board[7]![7]!.bonus = null
+      state.board[7]![8]!.bonus = bonuses[1]
 
-    const result = analyzeMove(state, placements)
+      const result = analyzeMove(state, [
+        { row: 7, col: 6, rackIndex: 0 },
+        { row: 7, col: 7, rackIndex: 1 },
+        { row: 7, col: 8, rackIndex: 2 },
+      ])
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.proposal.words[0].score).toBe(3 * multiplier)
+    },
+  )
+
+  it('combines multiple letter premiums with the highest word premium', () => {
+    const state = makeState([
+      makeTile('a', 'A', 2),
+      makeTile('b', 'A', 3),
+      makeTile('c', 'A', 4),
+    ])
+    state.board[7]![6]!.bonus = '3L'
+    state.board[7]![7]!.bonus = '2L'
+    state.board[7]![8]!.bonus = '2W'
+
+    const result = analyzeMove(state, [
+      { row: 7, col: 6, rackIndex: 0 },
+      { row: 7, col: 7, rackIndex: 1 },
+      { row: 7, col: 8, rackIndex: 2 },
+    ])
 
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.proposal.words[0].score).toBe(54)
+    expect(result.proposal.words[0].score).toBe((2 * 3 + 3 * 2 + 4) * 2)
   })
 
   it('commits placements and score without mutating the previous state', () => {
@@ -441,6 +484,13 @@ describe('move analysis', () => {
       words: result.proposal.words,
       totalScore: result.proposal.totalScore,
     }])
+    expect(nextState.lastAction).toEqual({
+      kind: 'move',
+      playerId: state.players[0].id,
+      cells: [{ row: 7, col: 6 }, { row: 7, col: 7 }],
+      words: result.proposal.words.map(({ word }) => word),
+      score: result.proposal.totalScore,
+    })
   })
 
   it('finishes after the last tile is played with an empty bag and assigns the highest scorer', () => {
